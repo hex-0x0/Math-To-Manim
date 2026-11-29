@@ -45,7 +45,7 @@ LEVELS
 1. "answer" (always):
    {{"text": "3-6 plain sentences, <= {MAX_ANSWER_WORDS} words. No LaTeX and no braces except placeholders.",
      "equation": "the one key equation in LaTeX, or null",
-     "numbers": ["names of the quantities worth a table, most important first"]}}
+     "numbers": ["model quantity names worth a table, most important first; [] without a model"]}}
 2. "figure": one static plot, or null if a plot would not help.
    With a model: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T_d = {{Td:.3f}} s"]}}
    Without a model: {{"expression": "SymPy syntax, e.g. exp(-a*t)*cos(3*t)", "var": "t",
@@ -215,7 +215,8 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
         words = len(_PLACEHOLDER.sub("N", answer["text"]).split())
         if words > MAX_ANSWER_WORDS:
             ctx.errors.append(f"answer.text: {words} words; the limit is {MAX_ANSWER_WORDS}")
-        for name in answer.get("numbers") or []:
+        # Without a model there is nothing to tabulate, so the list is ignored.
+        for name in (answer.get("numbers") or []) if has_model else []:
             if name not in ctx.names:
                 ctx.errors.append(f"answer.numbers: {name!r} is not a model quantity")
 

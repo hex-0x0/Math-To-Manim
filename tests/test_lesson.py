@@ -80,6 +80,11 @@ def test_bad_levels_are_named(meta, change, problem):
     assert any(problem in e for e in errors), errors
 
 
+def test_numbers_are_ignored_without_a_model():
+    answer = {**SYMBOLIC["answer"], "numbers": ["Alfven speed v_A"]}
+    assert plan_mod.validate({**SYMBOLIC, "answer": answer}, None) == []
+
+
 def test_symbolic_expression_needs_values():
     gif = {**SYMBOLIC["gif"], "sweep": ["b", 0, 1]}
     assert any("give values" in e for e in plan_mod.validate({**SYMBOLIC, "gif": gif}, None))
