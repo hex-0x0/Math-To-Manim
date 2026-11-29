@@ -47,10 +47,7 @@ class RunRequest(BaseModel):
     command: str = Field(default=DEFAULT_COMMAND,
                          description="Backend: claude, codex, or fugu-api")
     max_repairs: int = Field(default=3, ge=0, le=10)
-    profile: Literal["math", "motion"] = Field(
-        default="math",
-        description="Prompt profile: math (explain an idea) or motion "
-                    "(meet a motion-design brief; repairs capped at 4)")
+    profile: Literal["math"] = Field(default="math", description="Prompt profile")
 
 
 def create_app(service: MythosService | None = None) -> "FastAPI":

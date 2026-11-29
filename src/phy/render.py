@@ -208,7 +208,6 @@ def quick(expression: str, out: Path, *, var: str = "x", lo: float = 0.0, hi: fl
 
     expr = parse_expression(expression)
     params = dict(params or {})
-    symbol = sp.Symbol(var)
     free = sorted(str(s) for s in expr.free_symbols if str(s) != var)
     missing = [s for s in free if s not in params and (not sweep or s != sweep[0])]
     if missing:

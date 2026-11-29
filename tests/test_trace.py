@@ -63,7 +63,7 @@ def test_scrubber_walks_nested_values():
 
 def test_trace_writer_schema_sequence_and_scrubbing(tmp_path):
     writer = TraceWriter(tmp_path / "events.jsonl", run_id="r1", task_id="Benefits_01",
-                         profile="motion", model="m", scrubber=_scrubber())
+                         profile="math", model="m", scrubber=_scrubber())
     first = writer.emit("agent_call", stage="brief_parser", input="prompt text",
                         output={"text": "from /home/alice/x"}, tokens_in=10, tokens_out=5,
                         latency_ms=12.345)
@@ -74,7 +74,7 @@ def test_trace_writer_schema_sequence_and_scrubbing(tmp_path):
     for event in events:
         assert tuple(event) == EVENT_FIELDS
         assert event["run_id"] == "r1" and event["task_id"] == "Benefits_01"
-        assert event["profile"] == "motion"
+        assert event["profile"] == "math"
     assert events[0]["prompt_sha"] and len(events[0]["prompt_sha"]) == 64
     assert events[0]["output"] == {"text": "from ~/x"}
     assert events[1]["parent_seq"] == 1
@@ -97,7 +97,7 @@ def test_run_model_records_an_agent_call_when_bound(tmp_path, monkeypatch):
 
     monkeypatch.setattr(backends, "resolve_command", lambda command: "/opt/claude")
     monkeypatch.setattr(backends.subprocess, "run", fake_run)
-    writer = TraceWriter(tmp_path / "e.jsonl", run_id="r", profile="motion",
+    writer = TraceWriter(tmp_path / "e.jsonl", run_id="r", profile="math",
                          scrubber=_scrubber())
     with trace.bind(writer, "brief_parser"):
         reply = backends.run_model("hi", system_extra="sys", command="claude", model="m",

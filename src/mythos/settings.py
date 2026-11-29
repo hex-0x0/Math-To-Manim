@@ -17,8 +17,6 @@ calls ``os.getenv``.
     M2M_MANIM                 manim launcher override      default: active interpreter's manim
     M2M_PREREQ_CACHE_TTL_DAYS prerequisite cache TTL       default 30
     M2M_LATEX_DEEP_CHECK      1/true/yes/on: also compile MathTex fragments with lualatex
-    M2M_CLAUDE_CONFIG_DIR     Claude login folder for Agent SDK sessions (motion profile)
-                              default: CLAUDE_CONFIG_DIR, else the CLI's default login
     M2M_TRACE_SCRUB_NAMES     comma-separated extra names removed from run traces
     M2M_LEAN_PROJECT          Lake project (requires Mathlib) that checks Companion.lean
                               default: unset, the Lean build is recorded as skipped
@@ -145,11 +143,6 @@ class PipelineSettings:
             "on",
         }
         return cls(prereq_cache_ttl_days=ttl, latex_deep_check=deep)
-
-
-def agent_config_dir() -> str | None:
-    """Claude login folder for Agent SDK sessions (None: the CLI default)."""
-    return os.getenv("M2M_CLAUDE_CONFIG_DIR") or os.getenv("CLAUDE_CONFIG_DIR") or None
 
 
 def trace_scrub_names() -> tuple[str, ...]:

@@ -43,25 +43,12 @@ def _read_prompt(args: argparse.Namespace) -> str:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    from mythos.charters import get_profile
-
-    profile = get_profile(args.profile).name
     prompt = _read_prompt(args)
     fallbacks = (tuple(m.strip() for m in args.fallbacks.split(",") if m.strip())
                  if args.fallbacks is not None else None)
     options = dict(command=args.command, model=args.model, timeout=args.timeout,
                    render_timeout=args.render_timeout, offline=args.offline,
                    model_fallbacks=fallbacks)
-    if profile == "motion":
-        from pathlib import Path
-
-        from mythos.motion import MotionHarness
-
-        max_repairs = 4 if args.max_repairs is None else args.max_repairs
-        manifest = MotionHarness(**options).run(
-            prompt, render=args.render, quality=args.quality, max_repairs=max_repairs,
-            task_id=args.task_id, run_dir=Path(args.out) if args.out else None)
-        return 0 if manifest.get("motion_status") in {"passed", "scene_ready"} else 1
     from mythos.harness import MythosHarness
 
     from mythos.companions import parse_companions
@@ -226,16 +213,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("prompt", nargs="?", default=None)
     run.add_argument("--brief-file", default=None,
                      help="read the prompt or brief from this file, unchanged")
-    run.add_argument("--profile", default="math", choices=["math", "motion"],
-                     help="prompt profile: math (explain an idea, default) or motion "
-                          "(meet a motion-design brief)")
-    run.add_argument("--task-id", default=None,
-                     help="motion profile: task id recorded in the trace")
-    run.add_argument("--out", default=None,
-                     help="motion profile: run directory (default: a new one under runs/mythos)")
     run.add_argument("--render", action="store_true")
     run.add_argument("--companions", default="",
-                     help="math profile: also write companions after the film, "
+                     help="also write companions after the film, "
                           "comma-separated: paper (LaTeX), lean (Lean 4 + Mathlib)")
     run.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
     run.add_argument("--model", default=DEFAULT_MODEL)
@@ -250,8 +230,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "claude-sonnet-5-5; '' disables)")
     run.add_argument("--offline", action="store_true")
     run.add_argument("--max-repairs", type=int, default=None,
-                     help="repair attempts (default: 3 for math, 4 for motion; "
-                          "motion is capped at 4)")
+                     help="repair attempts (default: 3)")
     run.set_defaults(func=_cmd_run)
 
     from mythos.stages import RESUME_POINTS

@@ -94,10 +94,7 @@ class MythosService:
 
     def _build_harness(self, options: dict[str, Any]) -> MythosHarness:
         factory = self._harness_factory
-        if get_profile(options.get("profile")).name == "motion" and factory is MythosHarness:
-            from mythos.motion import MotionHarness
-
-            factory = MotionHarness
+        get_profile(options.get("profile"))  # rejects unknown profiles
         return factory(
             command=options.get("command", DEFAULT_COMMAND),
             model=options.get("model", DEFAULT_MODEL),
@@ -129,8 +126,7 @@ class MythosService:
                 job.prompt,
                 render=bool(job.options.get("render", False)),
                 quality=str(job.options.get("quality", "l")),
-                max_repairs=int(job.options.get(
-                    "max_repairs", 4 if job.options.get("profile") == "motion" else 3)),
+                max_repairs=int(job.options.get("max_repairs", 3)),
                 run_dir_callback=_record_run_dir,
             )
             with self._lock:

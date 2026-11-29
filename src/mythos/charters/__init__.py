@@ -2,9 +2,6 @@
 
 - ``math`` (default): the Mythos Cinematic Charter and the six-stage
   explanation chain (:mod:`mythos.stages`). Unchanged.
-- ``motion``: the Motion Charter and the brief-to-video chain
-  (:mod:`mythos.motion`) for product and motion-design briefs, where the brief
-  is a specification to meet rather than an idea to explain.
 """
 
 from __future__ import annotations
@@ -12,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mythos.charters import math_profile as _math
-from mythos.charters import motion as _motion
 
 DEFAULT_PROFILE = "math"
 
@@ -26,7 +22,6 @@ class Profile:
 
 PROFILES: dict[str, Profile] = {
     "math": Profile("math", _math.CHARTER, _math.SUMMARY),
-    "motion": Profile("motion", _motion.CHARTER, _motion.SUMMARY),
 }
 
 PROFILE_NAMES: tuple[str, ...] = tuple(PROFILES)

@@ -33,6 +33,6 @@ if [ ! -x ".venv/bin/python" ]; then
 fi
 
 .venv/bin/python -m pip install -U pip
-.venv/bin/python -m pip install -r requirements/requirements-render.txt
+.venv/bin/python -m pip install -e ".[render,dev,latex]"
 
 .venv/bin/manim --version
