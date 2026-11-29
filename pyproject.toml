@@ -5,23 +5,31 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "math-to-manim"
 version = "2.0.0"
-description = "Mythos: a Claude-driven chain that turns a question into a Manim explainer film."
+description = "Checked physics lessons and Manim films from a question, driven by Claude."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Christian H. Cooper" }]
 keywords = ["manim", "animation", "mathematics", "physics", "agents"]
 dependencies = [
   "pydantic>=2,<3",
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "matplotlib>=3.8",
+  "sympy>=1.12",
+  "pint>=0.23",
 ]
 
 [project.optional-dependencies]
 render = [
   "manim>=0.19",
 ]
+latex = [
+  "antlr4-python3-runtime==4.11",
+]
 dev = [
   "pytest>=8",
-  "numpy>=1.26",
+  "antlr4-python3-runtime==4.11",
 ]
 api = [
   "fastapi>=0.110",
@@ -35,10 +43,12 @@ mcp = [
 math-to-manim = "mythos.cli:main"
 m2m = "mythos.cli:main"
 math-to-manim-mythos = "mythos.cli:main"
+phy = "phy.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/HarleyCoops/Math-To-Manim"
-Repository = "https://github.com/HarleyCoops/Math-To-Manim"
+Homepage = "https://github.com/hex-0x0/Math-To-Manim"
+Repository = "https://github.com/hex-0x0/Math-To-Manim"
+Upstream = "https://github.com/HarleyCoops/Math-To-Manim"
 
 [tool.setuptools.packages.find]
 where = ["src"]

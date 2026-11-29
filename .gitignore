@@ -43,3 +43,5 @@ environments/studio/claude-lock.json
 # Code2Video public split (Kaggle download: briefs, golden videos, grader code)
 data/code2video-public/
 data/c2v_download.*
+# phy plots and videos (each has a .json provenance file beside it).
+out/

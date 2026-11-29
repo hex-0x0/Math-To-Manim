@@ -8,7 +8,7 @@ learning:
 
 | Command | What you get | Model calls | Typical time |
 |---|---|---|---|
-| `m2m lesson "…"` | A 30–90 s 2D learning video. Every number on screen is computed and checked by a physics model from [`phy`](#the-phy-package) before anything renders. | 1 | under a minute |
+| `m2m lesson "…"` | A 30–90 s 2D learning video. Every number on screen is computed and checked by a physics model in [`phy`](#the-phy-package) before anything renders. | 1 | under a minute |
 | `m2m run "…"` | A long cinematic 3D film from the original six-stage Mythos chain. Good for the occasional showpiece. | 8 or more | 30 min or more |
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399.svg)](LICENSE)
@@ -29,19 +29,13 @@ with `apt-get` (it asks for sudo).
 
 ```bash
 uv venv .venv
-uv pip install --python .venv/bin/python -e ".[render,dev]"
+uv pip install --python .venv/bin/python -e ".[render,dev,latex]"
 ```
 
-**3. The `phy` package.** Needed only for `m2m lesson`. It holds the physics
-models and checks:
+This installs both commands, `m2m` and `phy`. The `latex` extra is only
+needed so `phy quick` can read LaTeX input.
 
-```bash
-uv pip install --python .venv/bin/python -e "/path/to/phy[latex]"
-```
-
-The `latex` extra is only needed so `phy quick` can read LaTeX input.
-
-**4. Claude login.** Every model call runs `claude -p` with your subscription
+**3. Claude login.** Every model call runs `claude -p` with your subscription
 login. Check it once:
 
 ```bash
@@ -188,8 +182,8 @@ about 3k.
 
 ## The `phy` package
 
-`phy` is a separate package. It holds the physics models, their checks, and
-matplotlib renderers you can use on their own:
+`phy` lives in [`src/phy`](src/phy). It holds the physics models, their checks,
+and matplotlib renderers you can use on their own. Output goes to `./out/`:
 
 ```bash
 phy list                                                  # available models
@@ -200,8 +194,9 @@ phy quick "exp(-a*t)*cos(3*t)" --var t -p a=0.3           # plot an expression a
 phy quick '\frac{\sin x}{x}' --range -20 20               # LaTeX input works too
 ```
 
-To add a topic to lesson mode, add a `phy` model with its own checks. The
-planner sees it automatically on the next run.
+To add a topic to lesson mode, add a model under
+[`src/phy/models`](src/phy/models) with its own checks and import it in
+`src/phy/models/__init__.py`. The planner sees it on the next run.
 
 ## Tests
 
@@ -217,6 +212,6 @@ when it is not installed.
 The original Math-To-Manim and the Mythos chain are by Christian H. Cooper
 ([HarleyCoops/Math-To-Manim](https://github.com/HarleyCoops/Math-To-Manim)).
 This fork removes the other model pipelines and the showcase media; see the
-upstream repository for those.
+upstream repository for those. Lesson mode and `phy` were added here.
 
 MIT. See [LICENSE](LICENSE).
