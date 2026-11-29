@@ -2,7 +2,7 @@
 
 Three ways to reach a reasoning model, one call signature:
 
-- ``claude`` (default): the Claude CLI, ``claude -p --model claude-opus-5-5``
+- ``claude`` (default): the Claude CLI, ``claude -p --model claude-sonnet-5-5``
 - ``codex``: the Codex CLI, ``codex exec --model <model> -``
 - ``fugu-api``: any OpenAI-compatible chat endpoint (Sakana Fugu Ultra)
 

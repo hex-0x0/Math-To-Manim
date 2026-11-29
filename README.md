@@ -109,7 +109,7 @@ as skipped.
 |---|---|
 | `--to LEVEL` | `ask`: highest level to make now (default `text`). `more`: level to reach (default the next one) |
 | `-q l\|m\|h\|p\|k` | Manim quality for video and explainer: 480p15 (default), 720p30, 1080p60, 1440p60, 4K |
-| `--model ID` | Model for the planning call (default `claude-opus-5-5`; `claude-sonnet-5-5` is faster) |
+| `--model ID` | Model for the planning call (default `claude-sonnet-5-5`; `claude-opus-5-5` for harder questions) |
 | `--plan-file plan.json` | Skip the model and use your own plan; see [`examples/plans/damped_pendulum.json`](examples/plans/damped_pendulum.json) |
 
 `more` takes a run id, a path or `last` (the default).
@@ -164,7 +164,7 @@ A stage that fails or times out no longer costs the whole run:
 
 ```bash
 .venv/bin/m2m resume last --timeout 2400 --render
-.venv/bin/m2m resume <run-id> --from cinematographer --model claude-sonnet-5-5
+.venv/bin/m2m resume <run-id> --from cinematographer --model claude-opus-5-5
 ```
 
 `resume` reuses every saved stage file that passes its health check and
@@ -189,8 +189,8 @@ Settings come from the environment or a local `.env`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `M2M_MODEL` | `claude-opus-5-5` | Model for every call |
-| `M2M_MODEL_FALLBACKS` | `claude-sonnet-5-5` | Models tried in order if the main one fails (`''` disables) |
+| `M2M_MODEL` | `claude-sonnet-5-5` | Model for every call |
+| `M2M_MODEL_FALLBACKS` | `claude-opus-5-5` | Models tried in order if the main one fails (`''` disables) |
 | `M2M_TIMEOUT` | `900` | Seconds per model call (film mode) |
 | `M2M_RENDER_TIMEOUT` | `1800` | Seconds per render |
 | `M2M_RUNS_DIR` | `<checkout>/runs` | Parent folder of `mythos/` (film) and `ask/` |

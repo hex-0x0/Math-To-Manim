@@ -227,7 +227,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fallbacks", default=None,
                      help="comma-separated Anthropic fallback models via the "
                           "same CLI login (default: M2M_MODEL_FALLBACKS or "
-                          "claude-sonnet-5-5; '' disables)")
+                          "claude-opus-5-5; '' disables)")
     run.add_argument("--offline", action="store_true")
     run.add_argument("--max-repairs", type=int, default=None,
                      help="repair attempts (default: 3)")
