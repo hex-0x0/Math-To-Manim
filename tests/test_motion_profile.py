@@ -161,6 +161,7 @@ def test_service_runs_the_motion_profile_offline(tmp_path):
 
 
 def test_api_and_mcp_accept_the_profile():
+    pytest.importorskip("fastapi")
     from mythos.api import RunRequest
     from mythos.mcp_server import CreateAnimationInput
 

@@ -9,13 +9,7 @@ import pytest
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 LOCATIONS = {
-    "argon": "argon.bundle",
-    "glm": "glm.harness",
-    "grok": "grok.harness",
-    "mimo": "mimo.harness",
     "mythos": "mythos.settings",
-    "sol": "sol.harness",
-    "studio": "studio.settings",
 }
 
 

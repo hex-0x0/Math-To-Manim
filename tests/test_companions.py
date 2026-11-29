@@ -27,7 +27,7 @@ from mythos.companions import (
 from mythos.harness import MythosHarness
 
 ROOT = Path(__file__).resolve().parents[1]
-FILM = ROOT / "docs" / "showcase" / "every-orbit-great-circle"
+FILM = ROOT / "tests" / "fixtures" / "every-orbit-great-circle"
 SCENE = ROOT / "examples" / "mythos" / "every_orbit_great_circle.py"
 
 
