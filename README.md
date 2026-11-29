@@ -21,7 +21,7 @@ scripts/bootstrap-render.sh
 ```
 
 That installs the packages listed in
-[`requirements/requirements-system.txt`](requirements/requirements-system.txt)
+[`requirements-system.txt`](requirements-system.txt)
 with `apt-get` (it asks for sudo).
 
 **2. Python environment.** Python 3.11 or newer:
