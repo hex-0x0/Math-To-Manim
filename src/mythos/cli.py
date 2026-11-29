@@ -117,6 +117,29 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     return 1 if manifest.get("render_error") else 0
 
 
+def _cmd_lesson(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from mythos.lesson.runner import LessonRunner
+
+    runner = LessonRunner(command=args.command, model=args.model, timeout=args.timeout)
+    if args.resume:
+        manifest = runner.resume(Path(args.resume), render=not args.no_render,
+                                 quality=args.quality)
+    else:
+        plan = None
+        if args.plan_file:
+            with open(args.plan_file, encoding="utf-8") as handle:
+                plan = json.load(handle)
+        prompt = args.prompt or (plan or {}).get("title")
+        if not prompt:
+            raise SystemExit("a prompt (or --plan-file) is required")
+        manifest = runner.run(prompt, render=not args.no_render, quality=args.quality,
+                              plan=plan)
+    print(manifest.get("video") or manifest["run_id"])
+    return 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     from mythos.doctor import run_doctor
 
@@ -200,6 +223,20 @@ def build_parser() -> argparse.ArgumentParser:
     run.set_defaults(func=_cmd_run)
 
     from mythos.stages import RESUME_POINTS
+
+    lesson = sub.add_parser(
+        "lesson", help="Short checked 2D learning video: 1 model call, physics from phy")
+    lesson.add_argument("prompt", nargs="?", default=None)
+    lesson.add_argument("--plan-file", default=None,
+                        help="use this plan JSON instead of asking the model")
+    lesson.add_argument("--resume", default=None, metavar="RUN_DIR",
+                        help="re-check and re-render a saved lesson run (no model call)")
+    lesson.add_argument("--no-render", action="store_true")
+    lesson.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
+    lesson.add_argument("--model", default=DEFAULT_MODEL)
+    lesson.add_argument("--command", default=DEFAULT_COMMAND)
+    lesson.add_argument("--timeout", type=float, default=600.0)
+    lesson.set_defaults(func=_cmd_lesson)
 
     resume = sub.add_parser(
         "resume", help="Continue an earlier math-profile run from its saved files")

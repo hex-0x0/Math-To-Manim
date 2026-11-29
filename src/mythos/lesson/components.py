@@ -1,0 +1,287 @@
+"""Manim building blocks for short 2D learning videos.
+
+A lesson scene is not written by a model. It is assembled from these
+components, driven by a resolved plan (``lesson.json``: every caption already
+has its numbers filled in from the physics model) and the model's arrays
+(``data.npz``). Each beat is its own Manim section, so unchanged beats can be
+reused and a failing beat is easy to find.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import numpy as np
+from manim import (
+    DOWN,
+    LEFT,
+    RIGHT,
+    UP,
+    Axes,
+    Create,
+    DashedLine,
+    Dot,
+    FadeIn,
+    FadeOut,
+    Indicate,
+    Line,
+    MathTex,
+    Scene,
+    Text,
+    ValueTracker,
+    VGroup,
+    Write,
+    always_redraw,
+    config,
+    linear,
+)
+
+BG = "#111111"
+INK = "#F2F2F2"
+MUTED = "#9A9A9A"
+#: Okabe-Ito, the same palette the matplotlib renderer uses.
+COLORS = ["#56B4E9", "#E69F00", "#009E73", "#D55E00", "#CC79A7", "#F0E442", "#0072B2"]
+ACCENT = "#E69F00"
+MAX_POINTS = 600
+
+
+def _series_style(key: str, index: int) -> dict:
+    if "envelope" in key:
+        return {"color": MUTED, "dashed": True}
+    return {"color": COLORS[index % len(COLORS)], "dashed": "small" in key or "approx" in key}
+
+
+class Captions:
+    """One lower-third caption at a time; a new one replaces the old."""
+
+    def __init__(self, scene: Scene):
+        self.scene = scene
+        self.current = None
+
+    def set(self, text: str | None):
+        anims = []
+        if self.current is not None:
+            anims.append(FadeOut(self.current, run_time=0.3))
+        self.current = None
+        if text:
+            self.current = Text(text, font_size=26, color=INK, slant="ITALIC")
+            if self.current.width > config.frame_width - 1:
+                self.current.scale_to_fit_width(config.frame_width - 1)
+            self.current.to_edge(DOWN, buff=0.35)
+            anims.append(FadeIn(self.current, run_time=0.4))
+        if anims:
+            self.scene.play(*anims)
+
+    def clear(self):
+        self.set(None)
+
+
+def _downsample(t: np.ndarray, *ys: np.ndarray, upto: float | None = None):
+    mask = t <= (upto if upto is not None else t[-1]) + 1e-12
+    t = t[mask]
+    step = max(1, len(t) // MAX_POINTS)
+    return (t[::step],) + tuple(y[mask][::step] for y in ys)
+
+
+def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height: float) -> VGroup:
+    pad = 0.08 * ((hi - lo) or 1.0)
+    lo, hi = lo - pad, hi + pad
+    y_step = _nice_step(hi - lo)
+    axes = Axes(
+        x_range=[0, t_max, _nice_step(t_max)],
+        y_range=[lo, hi, y_step],
+        x_length=width, y_length=height, tips=False,
+        axis_config={"color": MUTED, "include_numbers": True, "font_size": 20,
+                     "decimal_number_config": {"num_decimal_places": _decimals(y_step)}},
+        x_axis_config={"decimal_number_config": {"num_decimal_places": _decimals(_nice_step(t_max))}},
+    )
+    x_label = Text("time (s)", font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
+    y_lab = Text(y_label, font_size=20, color=MUTED).next_to(axes.y_axis, UP, buff=0.15)
+    return VGroup(axes, x_label, y_lab)
+
+
+def _nice_step(span: float) -> float:
+    raw = span / 5
+    mag = 10 ** np.floor(np.log10(raw))
+    for m in (1, 2, 5, 10):
+        if raw <= m * mag:
+            return float(m * mag)
+    return float(10 * mag)
+
+
+def _decimals(step: float) -> int:
+    return max(0, int(-np.floor(np.log10(step)))) if step < 1 else 0
+
+
+def _curve(axes: Axes, t, y, style: dict):
+    line = axes.plot_line_graph(t, y, add_vertex_dots=False,
+                                line_color=style["color"], stroke_width=3)["line_graph"]
+    if style["dashed"]:
+        from manim import DashedVMobject
+
+        line = DashedVMobject(line, num_dashes=max(20, len(t) // 6))
+    return line
+
+
+_GREEK = {r"\zeta": "ζ", r"\theta": "θ", r"\omega": "ω", r"\tau": "τ", r"\alpha": "α",
+          r"\beta": "β", r"\gamma": "γ", r"\lambda": "λ", r"\pi": "π", r"\Delta": "Δ"}
+
+
+def plain(label: str) -> str:
+    """Matplotlib-style ``$\\zeta=1$`` to plain ``ζ=1`` for Text."""
+    for tex, char in _GREEK.items():
+        label = label.replace(tex, char)
+    return label.replace("$", "")
+
+
+def _legend(labels: list[tuple[str, str]]) -> VGroup:
+    rows = VGroup(*[
+        VGroup(Line(LEFT * 0.25, RIGHT * 0.25, color=c, stroke_width=4),
+               Text(plain(label), font_size=20, color=INK)).arrange(RIGHT, buff=0.15)
+        for label, c in labels
+    ]).arrange(DOWN, aligned_edge=LEFT, buff=0.12)
+    return rows
+
+
+# --------------------------------------------------------------------- #
+# Beats                                                                 #
+# --------------------------------------------------------------------- #
+
+def headline(scene: Scene, cap: Captions, beat: dict, data, meta):
+    cap.clear()
+    text = Text(beat["text"], font_size=52, color=INK)
+    if text.width > config.frame_width - 1:
+        text.scale_to_fit_width(config.frame_width - 1)
+    scene.play(FadeIn(text, shift=UP * 0.2), run_time=0.8)
+    scene.wait(beat.get("hold", 1.6))
+    scene.play(FadeOut(text), run_time=0.5)
+
+
+def equation(scene: Scene, cap: Captions, beat: dict, data, meta):
+    tex = MathTex(*beat["latex"], color=INK).scale(1.2)
+    if tex.width > config.frame_width - 1:
+        tex.scale_to_fit_width(config.frame_width - 1)
+    scene.play(Write(tex), run_time=1.6)
+    cap.set(beat.get("caption"))
+    for part in beat.get("highlight", []):
+        if 0 <= part < len(tex):
+            scene.play(tex[part].animate.set_color(ACCENT), run_time=0.5)
+            scene.play(Indicate(tex[part], color=ACCENT), run_time=0.8)
+    scene.wait(beat.get("hold", 2.0))
+    scene.play(FadeOut(tex), run_time=0.5)
+
+
+def value(scene: Scene, cap: Captions, beat: dict, data, meta):
+    text = Text(beat["text"], font_size=44, color=ACCENT)
+    if text.width > config.frame_width - 1:
+        text.scale_to_fit_width(config.frame_width - 1)
+    cap.set(beat.get("caption"))
+    scene.play(FadeIn(text, scale=0.9), run_time=0.7)
+    scene.wait(beat.get("hold", 2.2))
+    scene.play(FadeOut(text), run_time=0.5)
+
+
+def plot(scene: Scene, cap: Captions, beat: dict, data, meta):
+    """Curves drawn over time on one set of axes, with optional time marks."""
+    keys = beat["series"]
+    t_max = float(beat.get("t_max", data["t"][-1]))
+    t, *ys = _downsample(data["t"], *[data[k] for k in keys], upto=t_max)
+    lo = min(float(np.min(y)) for y in ys)
+    hi = max(float(np.max(y)) for y in ys)
+    mirror = [k for k in keys if "envelope" in k and meta["series"][k]["unit"] == "rad"]
+    if mirror:
+        lo = min(lo, -hi)
+    unit = ", ".join(sorted({meta["series"][k]["unit"] for k in keys} - {""})) or "value"
+    group = _axes(t_max, lo, hi, unit, width=11.5, height=5.0).shift(UP * 0.35)
+    axes = group[0]
+    scene.play(FadeIn(group), run_time=0.6)
+    cap.set(beat.get("caption"))
+
+    curves, labels = [], []
+    for i, (k, y) in enumerate(zip(keys, ys)):
+        style = _series_style(k, i)
+        curves.append(_curve(axes, t, y, style))
+        if k in mirror:
+            curves.append(_curve(axes, t, -y, style))
+        labels.append((meta["series"][k]["label"], style["color"]))
+    legend = _legend(labels).to_corner(UP + RIGHT, buff=0.4)
+    scene.play(FadeIn(legend), run_time=0.4)
+    scene.play(*[Create(c) for c in curves], run_time=beat.get("duration", 6.0), rate_func=linear)
+
+    marks = VGroup()
+    for mark in beat.get("marks", []):
+        x = float(mark["t"])
+        line = DashedLine(axes.c2p(x, axes.y_range[0]), axes.c2p(x, axes.y_range[1]),
+                          color=ACCENT, stroke_width=2)
+        label = Text(mark["label"], font_size=22, color=ACCENT).next_to(line, UP, buff=0.05)
+        marks.add(line, label)
+        scene.play(Create(line), FadeIn(label), run_time=0.6)
+        scene.wait(0.8)
+    scene.wait(beat.get("hold", 1.5))
+    scene.play(FadeOut(VGroup(group, legend, marks, *curves)), run_time=0.5)
+
+
+def rig(scene: Scene, cap: Captions, beat: dict, data, meta):
+    """The pendulum swinging next to its own trace, both driven by one clock."""
+    key = beat.get("series", "theta")
+    t_max = float(beat.get("t_max", min(data["t"][-1], 8.0)))
+    t_all, th_all = data["t"], data[key]
+    L = float(meta["params"].get("L", 1.0))
+    scale = 2.2 / L
+    pivot = LEFT * 4.3 + UP * 1.6
+
+    clock = ValueTracker(0.0)
+
+    def angle():
+        return float(np.interp(clock.get_value(), t_all, th_all))
+
+    def bob_point():
+        th = angle()
+        return pivot + scale * L * np.array([np.sin(th), -np.cos(th), 0.0])
+
+    ceiling = Line(pivot + LEFT * 0.8, pivot + RIGHT * 0.8, color=MUTED, stroke_width=6)
+    rod = always_redraw(lambda: Line(pivot, bob_point(), color=INK, stroke_width=3))
+    bob = always_redraw(lambda: Dot(bob_point(), radius=0.18, color=COLORS[0]))
+
+    t, th = _downsample(t_all, th_all, upto=t_max)
+    lo, hi = float(np.min(th)), float(np.max(th))
+    group = _axes(t_max, lo, hi, meta["series"][key]["unit"], width=7.0, height=4.2)
+    group.shift(RIGHT * 2.6 + UP * 0.35)
+    axes = group[0]
+
+    def trace():
+        upto = clock.get_value()
+        tt, yy = _downsample(t_all, th_all, upto=max(upto, t_all[1]))
+        return axes.plot_line_graph(tt, yy, add_vertex_dots=False,
+                                    line_color=COLORS[0], stroke_width=3)["line_graph"]
+
+    live = always_redraw(trace)
+    tip = always_redraw(lambda: Dot(axes.c2p(clock.get_value(), angle()), radius=0.06,
+                                    color=ACCENT))
+    scene.play(FadeIn(VGroup(ceiling, group)), run_time=0.6)
+    scene.add(rod, bob, live, tip)
+    cap.set(beat.get("caption"))
+    scene.play(clock.animate.set_value(t_max), run_time=beat.get("duration", t_max),
+               rate_func=linear)
+    scene.wait(beat.get("hold", 1.0))
+    for m in (rod, bob, live, tip):
+        m.clear_updaters()
+    scene.play(FadeOut(VGroup(ceiling, group, rod, bob, live, tip)), run_time=0.5)
+
+
+BEATS = {"headline": headline, "equation": equation, "value": value, "plot": plot, "rig": rig}
+
+
+def run_lesson(scene: Scene, folder: Path) -> None:
+    """Play every beat of ``folder/lesson.json`` with arrays from ``folder/data.npz``."""
+    lesson = json.loads((folder / "lesson.json").read_text(encoding="utf-8"))
+    data = dict(np.load(folder / "data.npz")) if (folder / "data.npz").exists() else {}
+    meta = lesson.get("model_meta") or {}
+    scene.camera.background_color = BG
+    cap = Captions(scene)
+    for i, beat in enumerate(lesson["beats"]):
+        scene.next_section(f"beat_{i:02d}_{beat['kind']}")
+        BEATS[beat["kind"]](scene, cap, beat, data, meta)
+    cap.clear()
+    scene.wait(0.5)
