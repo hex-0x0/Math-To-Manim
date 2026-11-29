@@ -19,4 +19,9 @@ The Mythos engine turns one sentence into a cinematic Manim film through a
 - ``mythos.cli``: the ``math-to-manim-mythos`` command
 """
 
-__version__ = "1.1.0"
+from importlib.metadata import PackageNotFoundError, version as _version
+
+try:  # one version for the whole repo: [project] version in pyproject.toml
+    __version__ = _version("math-to-manim")
+except PackageNotFoundError:  # running from a checkout that was never installed
+    __version__ = "0+unknown"
