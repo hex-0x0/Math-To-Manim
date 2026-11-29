@@ -202,7 +202,8 @@ def parse_expression(text: str):
 
 def quick(expression: str, out: Path, *, var: str = "x", lo: float = 0.0, hi: float = 10.0,
           params: dict[str, float] | None = None, sweep: tuple[str, float, float] | None = None,
-          frames: int = 60, fps: int = 20) -> Path:
+          frames: int = 60, fps: int = 20, title: str | None = None,
+          x_label: str | None = None, y_label: str | None = None) -> Path:
     """Plot ``expression`` against ``var``; with ``sweep`` animate one parameter (GIF/MP4)."""
     import sympy as sp
 
@@ -222,13 +223,21 @@ def quick(expression: str, out: Path, *, var: str = "x", lo: float = 0.0, hi: fl
 
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    label = f"${sp.latex(expr)}$"
+    formula = sp.latex(expr)
+    # Typeset the formula under the title only while it is short enough to read.
+    shown = f"${formula}$" if len(formula) <= 70 else None
+    if title:
+        label = f"{title}\n{shown}" if shown else title
+    else:
+        label = shown or (expression if len(expression) <= 80 else "")
     stamp = {"kind": "quick", "expression": expression, "sympy": str(expr), "var": var,
              "range": [lo, hi], "params": params, "verified": None,
              "note": "quick tier: plotted as written, no physics checks"}
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(9, 4.5))
-        ax.set_xlabel(var)
+        ax.set_xlabel(x_label or var)
+        if y_label:
+            ax.set_ylabel(y_label)
         fig.text(0.995, 0.005, "unchecked: plotted as written", ha="right", va="bottom",
                  fontsize=8, color="#999999")
         if sweep is None:

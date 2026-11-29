@@ -31,9 +31,11 @@ GOOD = {
 SYMBOLIC = {
     "title": "sinc", "claim": "c", "model": None,
     "answer": {"text": "The sinc function wiggles and decays like one over x."},
-    "figure": {"expression": "sin(a*x)/x", "var": "x", "range": [0.1, 20], "params": {"a": 1}},
+    "figure": {"expression": "sin(a*x)/x", "var": "x", "range": [0.1, 20], "params": {"a": 1},
+               "title": "The sinc function", "x_label": "x", "y_label": "sin(x)/x"},
     "gif": {"expression": "sin(a*x)/x", "var": "x", "range": [0.1, 20], "params": {},
-            "sweep": ["a", 0.5, 2]},
+            "sweep": ["a", 0.5, 2], "title": "Stretching sinc", "x_label": "x",
+            "y_label": "sin(ax)/x"},
     "video": None,
     "beats": [{"kind": "equation", "latex": ["\\frac{\\sin x}{x}"]}],
 }
@@ -83,6 +85,12 @@ def test_bad_levels_are_named(meta, change, problem):
 def test_numbers_are_ignored_without_a_model():
     answer = {**SYMBOLIC["answer"], "numbers": ["Alfven speed v_A"]}
     assert plan_mod.validate({**SYMBOLIC, "answer": answer}, None) == []
+
+
+def test_symbolic_plot_needs_labels():
+    figure = {k: v for k, v in SYMBOLIC["figure"].items() if k != "y_label"}
+    errors = plan_mod.validate({**SYMBOLIC, "figure": figure}, None)
+    assert any("y_label is required" in e for e in errors)
 
 
 def test_symbolic_expression_needs_values():

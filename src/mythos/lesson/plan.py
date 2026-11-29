@@ -49,11 +49,15 @@ LEVELS
 2. "figure": one static plot, or null if a plot would not help.
    With a model: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T_d = {{Td:.3f}} s"]}}
    Without a model: {{"expression": "SymPy syntax, e.g. exp(-a*t)*cos(3*t)", "var": "t",
-                      "range": [lo, hi], "params": {{"a": 0.3}}}}
+                      "range": [lo, hi], "params": {{"a": 0.3}},
+                      "title": "what the plot shows, <= 8 words",
+                      "x_label": "what var is, with units or scale, e.g. wavenumber k v_A / Omega",
+                      "y_label": "what the curve is, e.g. growth rate / Omega"}}
+   Keep the expression as simple as the idea allows: no re()/im() wrappers, use real-valued forms.
 3. "gif": a short looping animation, or null.
    With a model: {{"series": ["<series>",...], "t_max": <seconds, keep it under 12>}}
    (the physical system moves beside its trace when the model has a rig).
-   Without a model: the figure's expression with "sweep": ["<param>", from, to].
+   Without a model: the figure's expression and labels with "sweep": ["<param>", from, to].
 4. "video": a list of 1-{MAX_VIDEO_BEATS} beats (<= {MAX_VIDEO_SECONDS:.0f} s) showing ONE idea in motion, or null.
 5. "beats": the explainer, a SHORT 2D learning video (30-{MAX_SECONDS:.0f} s), at most {MAX_BEATS} beats.
 
@@ -190,6 +194,9 @@ def _expression(ctx: _Context, where: str, spec: dict, sweep: bool) -> None:
             ctx.errors.append(f"{where}: sweep must be [\"param\", from, to]")
         else:
             known.add(sw[0])
+    for key in ("title", "x_label", "y_label"):
+        if not (isinstance(spec.get(key), str) and spec[key].strip()):
+            ctx.errors.append(f"{where}: {key} is required so the plot says what it shows")
     missing = sorted(str(s) for s in expr.free_symbols if str(s) not in known)
     if missing:
         ctx.errors.append(f"{where}: give values for {missing} in params")

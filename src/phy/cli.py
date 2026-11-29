@@ -107,7 +107,8 @@ def cmd_quick(args) -> int:
     sweep = (args.sweep[0], float(args.sweep[1]), float(args.sweep[2])) if args.sweep else None
     default = OUT / "quick" / ("sweep.gif" if sweep else "plot.png")
     out = quick(args.expression, Path(args.out or default), var=args.var,
-                lo=args.range[0], hi=args.range[1], params=_params(args.param), sweep=sweep)
+                lo=args.range[0], hi=args.range[1], params=_params(args.param), sweep=sweep,
+                title=args.title, x_label=args.xlabel, y_label=args.ylabel)
     print(out)
     return 0
 
@@ -152,6 +153,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("-p", "--param", action="append", help="name=value (repeatable)")
     q.add_argument("--sweep", nargs=3, metavar=("PARAM", "FROM", "TO"),
                    help="animate one parameter (output .gif or .mp4)")
+    q.add_argument("--title")
+    q.add_argument("--xlabel")
+    q.add_argument("--ylabel")
     q.add_argument("-o", "--out")
     q.set_defaults(func=cmd_quick)
     return parser

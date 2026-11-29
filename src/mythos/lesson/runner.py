@@ -241,7 +241,9 @@ class AskRunner:
                 lo, hi = spec["range"]
                 sweep = tuple(spec["sweep"]) if level == "gif" else None
                 phy_render.quick(spec["expression"], out, var=spec.get("var", "x"),
-                                 lo=lo, hi=hi, params=spec.get("params") or {}, sweep=sweep)
+                                 lo=lo, hi=hi, params=spec.get("params") or {}, sweep=sweep,
+                                 title=spec.get("title") or title,
+                                 x_label=spec.get("x_label"), y_label=spec.get("y_label"))
             elif level == "plot":
                 phy_render.plot(result, spec["series"], out, title=title,
                                 notes=spec.get("notes") or (), t_max=spec.get("t_max"))
