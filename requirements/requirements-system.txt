@@ -1,5 +1,5 @@
 # Ubuntu/Debian packages needed to build Manim and render MathTex.
-# Install these through scripts/bootstrap-render.sh or scripts/bootstrap-sol.sh.
+# Install these through scripts/bootstrap-render.sh.
 build-essential
 pkg-config
 python3-dev

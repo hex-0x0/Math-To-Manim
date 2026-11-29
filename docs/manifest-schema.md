@@ -1,6 +1,7 @@
 # Run manifest schema
 
-Both Mythos and Sol write `manifest.json` at the root of a run directory.
+A Mythos film run writes `manifest.json` at the root of its run directory.
+(Lesson runs write a simpler manifest of steps and timings; see the main README.)
 The file now carries `schema_version` so readers can detect and migrate
 contract changes instead of silently desyncing from new pipeline code.
 
@@ -11,12 +12,10 @@ contract changes instead of silently desyncing from new pipeline code.
 New manifests also include:
 
 - `artifacts.validation` → `validation.json`
-- a validation gate flag (`status.validation` on Mythos, `status_detail.validation` on Sol)
+- a validation gate flag, `status.validation`
 
-Sol already used the top-level `status` field for the run lifecycle
-(`running` / `completed` / `failed`). That string is left alone. The
-validation gate lives under `status_detail` so the two meanings do not
-collide.
+A resumed run also records each resume under `resumes`: when, the step it
+restarted from, which steps it reused, and the model.
 
 ## `validation.json`
 
@@ -47,8 +46,4 @@ Loaders run `migrate_manifest()` before trusting a file.
 A future bump must add `migrations[from_version]` and a unit test that
 round-trips a fixture from the previous version to the new one.
 
-## Historic Linear note
-
-WAR-1532 named `src/hermes_learns_manim/prompts.py::manifest_template`.
-That package is not in this repository. The live writers are
-`src/mythos/manifest_schema.py` and `src/sol/manifest_schema.py`.
+The writer is `src/mythos/manifest_schema.py`.

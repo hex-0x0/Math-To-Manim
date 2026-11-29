@@ -1,16 +1,12 @@
 # Render sandbox and residual risk
 
-This note is the WAR-1533 audit of how generated Manim is executed. There
-is no `renderer.py` in the current tree. The live render wrappers are:
-
-- `src/mythos/render.py` for Mythos
-- `src/sol/rendering.py` for Sol
+How generated Manim is executed. The render wrapper is
+`src/mythos/render.py`, used by both film and lesson runs.
 
 ## What was wrong
 
 Mythos previously invoked Manim with `cwd` set to the repository root and
 without `--media_dir`. Manim then wrote `media/` next to the checkout.
-Sol already pinned `--media_dir` and `cwd` to the run directory.
 
 ## What the wrappers now enforce
 
@@ -26,9 +22,12 @@ Sol already pinned `--media_dir` and `cwd` to the run directory.
 
 ## Threat model
 
-`mythos_scene.py` / `sol_scene.py` is trusted-with-caveats agent output.
+In film mode, `mythos_scene.py` is trusted-with-caveats agent output.
 Manim imports and executes that file. The wrapper can pin where media
 lands. It cannot make arbitrary Python safe.
+
+Lesson mode does not run model-written code. `lesson_scene.py` is a fixed
+template, and the model's plan is data (JSON) that the components read.
 
 Assumptions:
 
