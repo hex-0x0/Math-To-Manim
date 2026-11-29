@@ -1,0 +1,110 @@
+{
+ "title": "Why a swinging pendulum dies down",
+ "claim": "Drag removes the same fraction of energy every swing, so the swing shrinks exponentially while its rhythm barely changes.",
+ "model": "damped_pendulum",
+ "params": {
+  "zeta": 0.1,
+  "theta0": 0.3
+ },
+ "answer": {
+  "text": "Air drag and friction at the pivot push against the motion, so every swing loses some energy. The loss is a fixed fraction per swing, which makes the swing shrink exponentially: each swing keeps {swing_ratio:.0%} of its angle but only {energy_ratio:.0%} of its energy. The rhythm barely changes: the period is {Td:.3f} s, almost the undamped {T0:.3f} s. The swing falls to about a third of its size every {tau:.2f} s.",
+  "equation": "\\ddot\\theta + 2\\zeta\\omega_0\\dot\\theta + \\omega_0^2\\sin\\theta = 0",
+  "numbers": [
+   "Td",
+   "T0",
+   "swing_ratio",
+   "energy_ratio",
+   "tau"
+  ]
+ },
+ "figure": {
+  "series": [
+   "theta",
+   "envelope"
+  ],
+  "t_max": 15,
+  "notes": [
+   "T_d = {Td:.3f} s",
+   "tau = {tau:.2f} s"
+  ]
+ },
+ "gif": {
+  "series": [
+   "theta",
+   "envelope"
+  ],
+  "t_max": 8
+ },
+ "video": [
+  {
+   "kind": "rig",
+   "series": "theta",
+   "t_max": 10,
+   "caption": "Each swing keeps {swing_ratio:.0%} of the last one's angle."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "Why does a pendulum stop?"
+  },
+  {
+   "kind": "rig",
+   "series": "theta",
+   "t_max": 8,
+   "caption": "Released at {theta0_deg:.0f} degrees, each swing is a little smaller."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\ddot\\theta",
+    "+",
+    "2\\zeta\\omega_0\\dot\\theta",
+    "+",
+    "\\omega_0^2\\sin\\theta",
+    "=",
+    "0"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "The middle term is drag: it always opposes the motion."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "theta",
+    "envelope"
+   ],
+   "t_max": 12,
+   "marks": [
+    {
+     "t": "{tau}",
+     "label": "tau = {tau:.2f} s"
+    }
+   ],
+   "caption": "The peaks shrink along an exponential envelope.",
+   "duration": 6
+  },
+  {
+   "kind": "value",
+   "text": "Each swing keeps {swing_ratio:.0%} of its amplitude",
+   "caption": "The same fraction every time: that is what exponential decay means."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "theta",
+    "theta_critical",
+    "theta_over"
+   ],
+   "t_max": 8,
+   "caption": "More drag: no swinging at all, and too much is slow again.",
+   "duration": 5
+  },
+  {
+   "kind": "headline",
+   "text": "Same rhythm, shrinking swing"
+  }
+ ]
+}

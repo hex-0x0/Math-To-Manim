@@ -1,14 +1,13 @@
 # Math-To-Manim (slim fork)
 
-Turn a question about a physics or math idea into a Manim video, using Claude
-through the `claude` command-line tool and your existing Claude login.
-
-This fork keeps one pipeline, **Mythos**, and adds a fast **lesson** mode for
-learning:
+Ask a question about a physics or math idea and get the answer at the level you
+need: a few sentences, a plot, a GIF, a short video or a full explainer. Claude
+plans it through the `claude` command-line tool and your existing Claude login.
+Every number comes from a physics model whose checks must pass first.
 
 | Command | What you get | Model calls | Typical time |
 |---|---|---|---|
-| `m2m lesson "…"` | A 30–90 s 2D learning video. Every number on screen is computed and checked by a physics model in [`phy`](#the-phy-package) before anything renders. | 1 | under a minute |
+| `m2m ask "…"` | A checked text answer, then each higher level on request with `m2m more` | 1 | ~20 s for text |
 | `m2m run "…"` | A long cinematic 3D film from the original six-stage Mythos chain. Good for the occasional showpiece. | 8 or more | 30 min or more |
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399.svg)](LICENSE)
@@ -46,32 +45,55 @@ claude /login
 `doctor` checks the backend, Manim, FFmpeg, LaTeX and the runs folder.
 `--ping` also makes one short call per configured model.
 
-## Lesson mode (recommended)
+## Ask (recommended)
 
 ```bash
-.venv/bin/m2m lesson "Why does a swinging pendulum die down, and how do underdamped, critically damped and overdamped motion differ?"
+.venv/bin/m2m ask "Why does a swinging pendulum slow down and stop?"
+.venv/bin/m2m more                   # the next level for the last run
+.venv/bin/m2m more --to explainer    # every level up to the explainer
+.venv/bin/m2m ask "…" --to gif       # straight to a level
 ```
 
-What happens:
+### Levels
+
+Each level includes every level below it. Start low and climb only as far as
+you need.
+
+| Level | File | What it is | Time on top of the level below |
+|---|---|---|---|
+| `text` | `answer.md` | A few sentences, the key equation, and a table of the numbers with what each one means. Also printed in the terminal. | ~20 s (the one model call) |
+| `plot` | `figure.png` | A static figure of the model's series | ~2 s |
+| `gif` | `anim.gif` | A looping animation, with the system (e.g. the pendulum) moving beside its trace | ~15 s |
+| `video` | `video.mp4` | One or two Manim beats showing one idea in motion | ~10 s |
+| `explainer` | `explainer.mp4` | Up to 8 Manim beats with captions, 30–90 s | ~20 s |
+
+`more` never calls the model. It re-runs the physics (under a second, and its
+checks must pass again) and renders the next level from the same plan, so a
+higher level cannot disagree with a lower one.
+
+### How a run works
 
 1. **Plan, with one model call.** Claude reads the list of available `phy`
-   models and returns a plan of at most 8 beats and 90 seconds. Captions name
-   numbers by placeholder, such as `{Td:.3f}`, and never type them. A plan
-   that types a decimal, uses an unknown series or quantity, or runs too long
-   is sent back once with the reasons.
+   models and returns one plan with a section for every level. Prose names
+   numbers by placeholder, such as `{Td:.3f}`, and never types them. A plan is
+   sent back once with the reasons if it types a decimal, names an unknown
+   series or quantity, plots series with different units on one axis, or runs
+   too long.
 2. **Physics.** The chosen `phy` model runs and all of its checks must pass:
    units, closed-form solutions, limit cases, conservation laws and solver
    convergence. **If any check fails, nothing is rendered.**
-3. **Assemble.** The placeholders are filled from the computed quantities.
-   The scene is a fixed template that plays the plan with ready-made
-   components. No model-written code runs.
-4. **Render.** Each beat is its own Manim section.
+3. **Fill.** The placeholders are filled from the computed quantities.
+4. **Render** each level up to the one asked for. The plot and GIF come from
+   `phy`'s matplotlib renderers. The video and explainer play the plan through a
+   fixed Manim template made of ready-made components. No model-written code runs.
 
-A typical run takes about 13 s to plan, under 1 s for the physics and about
-20 s to render at `-q l`. The video ends up in
-`runs/lessons/<run>/lesson.mp4`.
+When no `phy` model fits the question, for example "what does sin(x)/x look
+like?", the planner leaves the model out. The answer is then marked
+**Unchecked**, and the plot and GIF draw the expression as written, with a
+small "unchecked" tag. A level the plan has nothing for is skipped and listed
+as skipped.
 
-### Beat kinds
+### Beat kinds (video and explainer)
 
 | Kind | Shows |
 |---|---|
@@ -85,35 +107,40 @@ A typical run takes about 13 s to plan, under 1 s for the physics and about
 
 | Flag | Meaning |
 |---|---|
-| `-q l\|m\|h\|p\|k` | Render quality: 480p15 (default), 720p30, 1080p60, 1440p60, 4K |
+| `--to LEVEL` | `ask`: highest level to make now (default `text`). `more`: level to reach (default the next one) |
+| `-q l\|m\|h\|p\|k` | Manim quality for video and explainer: 480p15 (default), 720p30, 1080p60, 1440p60, 4K |
 | `--model ID` | Model for the planning call (default `claude-opus-5-5`; `claude-sonnet-5-5` is faster) |
-| `--plan-file plan.json` | Skip the model and render your own plan; see [`examples/lesson/damped_pendulum.json`](examples/lesson/damped_pendulum.json) |
-| `--resume RUN_DIR` | Re-run the physics and render of a saved run, without a model call |
-| `--no-render` | Stop after writing `lesson.json` |
+| `--plan-file plan.json` | Skip the model and use your own plan; see [`examples/plans/damped_pendulum.json`](examples/plans/damped_pendulum.json) |
 
-### What a lesson run leaves behind
+`more` takes a run id, a path or `last` (the default).
+
+### What a run leaves behind
 
 ```
-runs/lessons/<timestamp>-<slug>/
+runs/ask/<timestamp>-<slug>/
   question.txt      what you asked
   plan.raw.txt      Claude's reply (plan.retry.raw.txt if it was sent back)
   plan.json         the plan, placeholders intact
   checks.json       every physics check, the quantities, params and a code hash
   data.npz          the model's arrays
   lesson.json       the plan with all numbers filled in
-  lesson_scene.py   the fixed scene template
-  render.log        Manim output
-  lesson.mp4        the video
-  manifest.json     timings and status
+  answer.md         text
+  figure.png        plot   (figure.json: what made it and whether it was checked)
+  anim.gif          gif    (anim.json)
+  video.mp4         video  (render-video.log)
+  explainer.mp4     explainer (render-explainer.log)
+  lesson_scene.py   the fixed Manim template
+  manifest.json     timings, outputs, skipped levels and status
 ```
 
 ### Checks catch numbers, not wording
 
-The checks prove the numbers are right. They cannot prove a caption says what
-a number means. In one test run the planner wrote "keeps 53% of its *height*"
-for a quantity that is the fraction of the *angle* kept; the fraction of
-height kept is 28%. Quantity descriptions in `phy` are written to prevent
-this, but still read the captions.
+The checks prove the numbers are right. They cannot prove that a sentence says
+what a number means. In one test run the planner wrote "keeps 53% of its
+*height*" for a quantity that is the fraction of the *angle* kept; the fraction
+of height kept is 28%. Quantity descriptions in `phy` are written to prevent
+this, and `answer.md` lists each number next to its description, but still read
+the prose.
 
 ## Film mode (the original Mythos chain)
 
@@ -124,7 +151,7 @@ this, but still read the captions.
 Six reasoning stages (intent, cartographer, curriculum, math-director,
 cinematographer, scene-composer) each write a JSON file. Then codegen writes
 `mythos_scene.py`, static checks run, Manim renders, and up to 3 repair rounds
-follow. Runs land in `runs/mythos/<timestamp>-<slug>/`.
+follow. Runs land in `runs/mythos/<timestamp>-<slug>/`. Film mode is separate from the levels above.
 
 It is slow and expensive. Each stage regenerates a larger document (up to
 about 25k output tokens), and codegen reads all of them. Ask for one focused
@@ -166,7 +193,7 @@ Settings come from the environment or a local `.env`.
 | `M2M_MODEL_FALLBACKS` | `claude-sonnet-5-5` | Models tried in order if the main one fails (`''` disables) |
 | `M2M_TIMEOUT` | `900` | Seconds per model call (film mode) |
 | `M2M_RENDER_TIMEOUT` | `1800` | Seconds per render |
-| `M2M_RUNS_DIR` | `<checkout>/runs` | Parent folder of `mythos/` and `lessons/` |
+| `M2M_RUNS_DIR` | `<checkout>/runs` | Parent folder of `mythos/` (film) and `ask/` |
 | `M2M_COMMAND` | `claude` | Backend CLI: `claude`, `codex`, `fugu-api` or a path |
 
 The full list is in [`src/mythos/settings.py`](src/mythos/settings.py).
@@ -194,7 +221,7 @@ phy quick "exp(-a*t)*cos(3*t)" --var t -p a=0.3           # plot an expression a
 phy quick '\frac{\sin x}{x}' --range -20 20               # LaTeX input works too
 ```
 
-To add a topic to lesson mode, add a model under
+To add a topic to `m2m ask`, add a model under
 [`src/phy/models`](src/phy/models) with its own checks and import it in
 `src/phy/models/__init__.py`. The planner sees it on the next run.
 
@@ -212,6 +239,6 @@ when it is not installed.
 The original Math-To-Manim and the Mythos chain are by Christian H. Cooper
 ([HarleyCoops/Math-To-Manim](https://github.com/HarleyCoops/Math-To-Manim)).
 This fork removes the other model pipelines and the showcase media; see the
-upstream repository for those. Lesson mode and `phy` were added here.
+upstream repository for those. `ask`, its levels and `phy` were added here.
 
 MIT. See [LICENSE](LICENSE).

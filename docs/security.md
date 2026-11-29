@@ -1,7 +1,7 @@
 # Render sandbox and residual risk
 
 How generated Manim is executed. The render wrapper is
-`src/mythos/render.py`, used by both film and lesson runs.
+`src/mythos/render.py`, used by both film and ask runs.
 
 ## What was wrong
 

@@ -273,14 +273,15 @@ def rig(scene: Scene, cap: Captions, beat: dict, data, meta):
 BEATS = {"headline": headline, "equation": equation, "value": value, "plot": plot, "rig": rig}
 
 
-def run_lesson(scene: Scene, folder: Path) -> None:
-    """Play every beat of ``folder/lesson.json`` with arrays from ``folder/data.npz``."""
+def run_lesson(scene: Scene, folder: Path, key: str = "beats") -> None:
+    """Play the beats under ``key`` in ``folder/lesson.json`` ("beats" for the explainer,
+    "video" for the short video), with arrays from ``folder/data.npz``."""
     lesson = json.loads((folder / "lesson.json").read_text(encoding="utf-8"))
     data = dict(np.load(folder / "data.npz")) if (folder / "data.npz").exists() else {}
     meta = lesson.get("model_meta") or {}
     scene.camera.background_color = BG
     cap = Captions(scene)
-    for i, beat in enumerate(lesson["beats"]):
+    for i, beat in enumerate(lesson[key]):
         scene.next_section(f"beat_{i:02d}_{beat['kind']}")
         BEATS[beat["kind"]](scene, cap, beat, data, meta)
     cap.clear()

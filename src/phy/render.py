@@ -79,15 +79,22 @@ def _plot_series(ax, result: Result, keys: Sequence[str], upto: int | None = Non
     return lines
 
 
+def _upto(result: Result, t_max: float | None) -> int | None:
+    """Index just past ``t_max`` (None: the whole run)."""
+    if t_max is None:
+        return None
+    return max(2, int(np.searchsorted(result.t, t_max, side="right")))
+
+
 def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = None,
-         notes: Sequence[str] = (), force: bool = False) -> Path:
+         notes: Sequence[str] = (), t_max: float | None = None, force: bool = False) -> Path:
     """One static figure of ``keys`` against time. ``notes`` may use ``{quantity}``."""
     _gate(result, force)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(9, 4.5))
-        _plot_series(ax, result, keys)
+        _plot_series(ax, result, keys, upto=_upto(result, t_max))
         ax.set_title(title or REGISTRY[result.model].title)
         ax.legend(loc="upper right")
         if notes:
@@ -104,6 +111,7 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
 
 def animate(result: Result, keys: Sequence[str], out: Path, *, speed: float = 1.0,
             fps: int = 30, title: str | None = None, rig_key: str | None = None,
+            t_max: float | None = None, dpi: float | None = None,
             force: bool = False) -> Path:
     """Curves drawn in time, with the model's rig (e.g. the pendulum) beside them.
 
@@ -115,7 +123,8 @@ def animate(result: Result, keys: Sequence[str], out: Path, *, speed: float = 1.
     model = REGISTRY[result.model]
     rig = getattr(model, "rig", None)
     rig_key = rig_key or keys[0]
-    t = result.t
+    end = _upto(result, t_max)
+    t = result.t[:end]
     n_frames = max(2, int(t[-1] / speed * fps))
     idx = np.linspace(0, len(t) - 1, n_frames).astype(int)
 
@@ -137,8 +146,8 @@ def animate(result: Result, keys: Sequence[str], out: Path, *, speed: float = 1.
             fig, ax = plt.subplots(figsize=(9, 4.5))
         lines = _plot_series(ax, result, keys, upto=1)
         ax.set_xlim(t[0], t[-1])
-        lo = min(np.min(result.series[k].values) for k in keys)
-        hi = max(np.max(result.series[k].values) for k in keys)
+        lo = min(np.min(result.series[k].values[:end]) for k in keys)
+        hi = max(np.max(result.series[k].values[:end]) for k in keys)
         pad = 0.08 * (hi - lo or 1.0)
         ax.set_ylim(lo - pad, hi + pad)
         ax.legend(loc="upper right")
@@ -164,10 +173,10 @@ def animate(result: Result, keys: Sequence[str], out: Path, *, speed: float = 1.
 
         anim = FuncAnimation(fig, frame, frames=n_frames, blit=False)
         writer = PillowWriter(fps=fps) if out.suffix == ".gif" else FFMpegWriter(fps=fps, bitrate=2400)
-        anim.save(out, writer=writer)
+        anim.save(out, writer=writer, dpi=dpi)
         plt.close(fig)
     _write_stamp(out, result.stamp() | {"kind": "animation", "series": list(keys),
-                                        "speed": speed, "fps": fps})
+                                        "speed": speed, "fps": fps, "t_max": t_max})
     return out
 
 
@@ -186,7 +195,7 @@ def parse_expression(text: str):
             return parse_latex(text)
         except ImportError:
             raise SystemExit("LaTeX input needs the 'latex' extra: "
-                             "pip install -e '/path/to/phy[latex]' "
+                             "pip install -e '.[latex]' "
                              "(or write the expression in Python syntax)") from None
     return sp.sympify(text.replace("^", "**"))
 
@@ -221,6 +230,8 @@ def quick(expression: str, out: Path, *, var: str = "x", lo: float = 0.0, hi: fl
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(9, 4.5))
         ax.set_xlabel(var)
+        fig.text(0.995, 0.005, "unchecked: plotted as written", ha="right", va="bottom",
+                 fontsize=8, color="#999999")
         if sweep is None:
             ax.plot(x, ys(params), color=COLORS[0], lw=1.8)
             ax.set_title(label)

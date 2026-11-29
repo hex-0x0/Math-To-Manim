@@ -1,4 +1,10 @@
-"""The lesson pipeline: plan (1 model call) -> simulate + check -> assemble -> render.
+"""Ask a question, get the level you want: text -> plot -> gif -> video -> explainer.
+
+One model call writes a plan for every level. The physics model runs and its
+checks must pass before anything is written. Then each level up to the one
+asked for is rendered from that same plan, so a later level never needs the
+model again and never disagrees with an earlier one. ``more`` climbs a saved
+run further.
 
 Files in the run directory:
     question.txt      what the learner asked
@@ -7,11 +13,15 @@ Files in the run directory:
     checks.json       the physics checks and quantities (phy provenance stamp)
     data.npz          the model's arrays
     lesson.json       the plan with every number filled in
-    lesson_scene.py   a fixed 6-line scene that plays lesson.json
-    lesson.mp4        the video (copied out of media/)
-    manifest.json     timings and status
+    answer.md         level 1, text
+    figure.png        level 2, plot          (figure.json: its provenance)
+    anim.gif          level 3, gif           (anim.json: its provenance)
+    video.mp4         level 4, video         (render-video.log)
+    explainer.mp4     level 5, explainer     (render-explainer.log)
+    lesson_scene.py   the fixed Manim template for levels 4 and 5
+    manifest.json     timings, outputs and status
 
-Nothing is rendered when a physics check fails.
+Nothing is written past plan.json when a physics check fails.
 """
 
 from __future__ import annotations
@@ -30,18 +40,29 @@ from mythos import backends
 from mythos.charter import extract_json_object
 from mythos.layout import create_run_dir
 from mythos.lesson import plan as plan_mod
+from mythos.lesson.plan import LEVEL_KEYS, LEVELS
 from mythos.render import render_scene_file
 from mythos.settings import DEFAULT_COMMAND, DEFAULT_MODEL, DEFAULT_TIMEOUT, default_runs_dir
 
+OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
+           "video": "video.mp4", "explainer": "explainer.mp4"}
+SCENES = {"video": ("Video", "video"), "explainer": ("Explainer", "beats")}
 SCENE_FILE = "lesson_scene.py"
-SCENE_NAME = "Lesson"
 SCENE_SOURCE = '''from pathlib import Path
 from manim import Scene
 from mythos.lesson.components import run_lesson
 
-class Lesson(Scene):
+HERE = Path(__file__).resolve().parent
+
+
+class Video(Scene):
     def construct(self):
-        run_lesson(self, Path(__file__).resolve().parent)
+        run_lesson(self, HERE, "video")
+
+
+class Explainer(Scene):
+    def construct(self):
+        run_lesson(self, HERE, "beats")
 '''
 
 
@@ -50,12 +71,12 @@ class PhysicsCheckFailed(RuntimeError):
 
 
 def _log(message: str) -> None:
-    print(f"  [lesson] {message}", file=sys.stderr, flush=True)
+    print(f"  [ask] {message}", file=sys.stderr, flush=True)
 
 
 def model_catalog() -> tuple[str, dict[str, dict]]:
     """The planner's view of every phy model, and the same data keyed by name."""
-    from phy.models import REGISTRY, get  # noqa: F401 - registers models
+    from phy.models import REGISTRY
 
     metas = {}
     for name in sorted(REGISTRY):
@@ -66,7 +87,27 @@ def model_catalog() -> tuple[str, dict[str, dict]]:
     return json.dumps(list(metas.values()), separators=(",", ":")), metas
 
 
-class LessonRunner:
+def default_ask_dir() -> Path:
+    return default_runs_dir().parent / "ask"
+
+
+def latest_run(runs_dir: Path | None = None) -> Path:
+    runs_dir = Path(runs_dir or default_ask_dir())
+    runs = sorted(p for p in runs_dir.glob("*") if (p / "manifest.json").exists())
+    if not runs:
+        raise SystemExit(f"no runs in {runs_dir}")
+    return runs[-1]
+
+
+def next_level(manifest: dict) -> str | None:
+    """The cheapest level above everything this run already has."""
+    done = [LEVELS.index(lv) for lv in manifest.get("outputs", {})] + \
+           [LEVELS.index(lv) for lv in manifest.get("skipped", [])]
+    top = max(done, default=-1)
+    return LEVELS[top + 1] if top + 1 < len(LEVELS) else None
+
+
+class AskRunner:
     def __init__(self, *, command: str = DEFAULT_COMMAND, model: str = DEFAULT_MODEL,
                  timeout: float = DEFAULT_TIMEOUT, render_timeout: float = 900.0,
                  runs_dir: Path | None = None,
@@ -74,21 +115,62 @@ class LessonRunner:
                  log: Callable[[str], None] = _log):
         self.command, self.model, self.timeout = command, model, timeout
         self.render_timeout = render_timeout
-        self.runs_dir = Path(runs_dir) if runs_dir else default_runs_dir().parent / "lessons"
+        self.runs_dir = Path(runs_dir) if runs_dir else default_ask_dir()
         self.run_model = run_model
         self.log = log
 
     # ------------------------------------------------------------------ #
 
-    def run(self, question: str, *, render: bool = True, quality: str = "l",
-            plan: dict | None = None) -> dict:
+    def ask(self, question: str, *, to: str = "text", quality: str = "l",
+            plan: dict | None = None) -> tuple[Path, dict]:
+        """Plan (one model call, or ``plan`` as given), check the physics, render up to ``to``."""
         run_dir = create_run_dir(self.runs_dir, question)
         (run_dir / "question.txt").write_text(question, encoding="utf-8")
         manifest = {"run_id": run_dir.name, "question": question, "model": self.model,
-                    "created_utc": datetime.now(timezone.utc).isoformat(), "steps": []}
+                    "created_utc": datetime.now(timezone.utc).isoformat(),
+                    "steps": [], "outputs": {}, "skipped": []}
         self._save(run_dir, manifest)
+        catalog, metas = model_catalog()
+
+        def work():
+            started = time.time()
+            if plan is None:
+                chosen = self._plan(run_dir, question, catalog, metas)
+                self._step(run_dir, manifest, "plan", started)
+            else:
+                chosen = plan
+                manifest["model"] = None
+                problems = plan_mod.validate(chosen, metas.get(chosen.get("model") or ""))
+                if problems:
+                    raise ValueError("the given plan is invalid:\n- " + "\n- ".join(problems))
+            (run_dir / "plan.json").write_text(json.dumps(chosen, indent=1), encoding="utf-8")
+            self.log(f"plan: model {chosen.get('model')!r}, "
+                     f"{len(chosen.get('beats') or [])} explainer beats")
+            self._climb(run_dir, manifest, chosen, metas, to, quality)
+
+        return run_dir, self._guard(run_dir, manifest, work)
+
+    def more(self, run_dir: Path, *, to: str | None = None, quality: str = "l") -> dict:
+        """Render a saved run up to ``to`` (default: one level higher). No model call."""
+        run_dir = Path(run_dir)
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        manifest.setdefault("outputs", {})
+        manifest.setdefault("skipped", [])
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        target = to or next_level(manifest)
+        if target is None:
+            self.log("this run already has every level")
+            return manifest
+        _, metas = model_catalog()
+        return self._guard(run_dir, manifest,
+                           lambda: self._climb(run_dir, manifest, plan, metas, target, quality))
+
+    # ------------------------------------------------------------------ #
+
+    def _guard(self, run_dir: Path, manifest: dict, work: Callable[[], None]) -> dict:
+        manifest.pop("error", None)
         try:
-            self._run(run_dir, manifest, question, render=render, quality=quality, plan=plan)
+            work()
             manifest["status"] = "completed"
         except BaseException as exc:
             manifest["status"] = "failed"
@@ -98,48 +180,39 @@ class LessonRunner:
         self._save(run_dir, manifest)
         return manifest
 
-    def resume(self, run_dir: Path, *, render: bool = True, quality: str = "l") -> dict:
-        """Re-use a saved plan.json: re-check, re-assemble and re-render. No model call."""
-        run_dir = Path(run_dir)
-        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
-        manifest["steps"] = [s for s in manifest.get("steps", []) if s["step"] == "plan"]
-        manifest.pop("error", None)
-        self._run(run_dir, manifest, manifest["question"], render=render, quality=quality,
-                  plan=plan, replan=False)
-        manifest["status"] = "completed"
-        self._save(run_dir, manifest)
-        return manifest
+    def _climb(self, run_dir: Path, manifest: dict, plan: dict, metas: dict, to: str,
+               quality: str) -> None:
+        if to not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}")
+        result, lesson = self._physics(run_dir, manifest, plan, metas)
+        for level in LEVELS[:LEVELS.index(to) + 1]:
+            out = run_dir / OUTPUTS[level]
+            if level in manifest["outputs"] and out.exists():
+                continue
+            if not lesson.get(LEVEL_KEYS[level]):
+                if level not in manifest["skipped"]:
+                    manifest["skipped"].append(level)
+                self.log(f"{level}: the plan has none for this question, skipping")
+                continue
+            started = time.time()
+            self.log(f"{level}: rendering")
+            self._render(level, run_dir, lesson, result, quality)
+            manifest["outputs"][level] = str(out)
+            self._step(run_dir, manifest, level, started)
+        manifest["level"] = max((lv for lv in manifest["outputs"]), key=LEVELS.index,
+                                default=None)
 
-    # ------------------------------------------------------------------ #
-
-    def _run(self, run_dir: Path, manifest: dict, question: str, *, render: bool,
-             quality: str, plan: dict | None, replan: bool = True) -> None:
-        catalog, metas = model_catalog()
-
+    def _physics(self, run_dir: Path, manifest: dict, plan: dict, metas: dict):
+        """Run and check the model; write checks.json, data.npz, lesson.json."""
         started = time.time()
-        if plan is None:
-            plan = self._plan(run_dir, question, catalog, metas)
-        elif replan:
-            problems = plan_mod.validate(plan, metas.get(plan.get("model") or ""))
-            if problems:
-                raise ValueError("the given plan is invalid:\n- " + "\n- ".join(problems))
-        (run_dir / "plan.json").write_text(json.dumps(plan, indent=1), encoding="utf-8")
-        if replan:
-            self._step(run_dir, manifest, "plan", started)
-        self.log(f"plan: {len(plan['beats'])} beats, model {plan.get('model')!r}")
-
-        started = time.time()
-        values: dict[str, float] = {}
-        meta = None
+        result, values, meta = None, {}, None
         if plan.get("model"):
             from phy.checks import report
             from phy.models import get
 
             result = get(plan["model"])(**(plan.get("params") or {})).run()
-            stamp = result.stamp()
-            (run_dir / "checks.json").write_text(json.dumps(stamp, indent=1, default=float),
-                                                 encoding="utf-8")
+            (run_dir / "checks.json").write_text(
+                json.dumps(result.stamp(), indent=1, default=float), encoding="utf-8")
             if not result.verified:
                 raise PhysicsCheckFailed("physics checks failed; not rendering:\n"
                                          + report(result.checks))
@@ -148,30 +221,52 @@ class LessonRunner:
             values = {k: q.value for k, q in result.quantities.items()} | result.params
             meta = metas[plan["model"]] | {"params": result.params}
             self.log(f"physics: {len(result.checks)} checks passed")
-        self._step(run_dir, manifest, "physics", started)
-
         lesson = plan_mod.fill(plan, values) | {"model_meta": meta}
         (run_dir / "lesson.json").write_text(json.dumps(lesson, indent=1), encoding="utf-8")
-        (run_dir / SCENE_FILE).write_text(SCENE_SOURCE, encoding="utf-8")
-        if not render:
+        self._step(run_dir, manifest, "physics", started)
+        return result, lesson
+
+    def _render(self, level: str, run_dir: Path, lesson: dict, result, quality: str) -> None:
+        out = run_dir / OUTPUTS[level]
+        if level == "text":
+            out.write_text(answer_markdown(lesson, result), encoding="utf-8")
             return
 
-        started = time.time()
-        self.log(f"rendering -q{quality}")
+        from phy import render as phy_render
+
+        title = lesson.get("title")
+        if level in ("plot", "gif"):
+            spec = lesson[LEVEL_KEYS[level]]
+            if result is None:
+                lo, hi = spec["range"]
+                sweep = tuple(spec["sweep"]) if level == "gif" else None
+                phy_render.quick(spec["expression"], out, var=spec.get("var", "x"),
+                                 lo=lo, hi=hi, params=spec.get("params") or {}, sweep=sweep)
+            elif level == "plot":
+                phy_render.plot(result, spec["series"], out, title=title,
+                                notes=spec.get("notes") or (), t_max=spec.get("t_max"))
+            else:
+                phy_render.animate(result, spec["series"], out, title=title, fps=15,
+                                   dpi=72, t_max=spec.get("t_max", 10.0))
+            return
+
+        scene_name, _ = SCENES[level]
+        (run_dir / SCENE_FILE).write_text(SCENE_SOURCE, encoding="utf-8")
         outcome = render_scene_file(run_dir, scene_file=run_dir / SCENE_FILE,
-                                    scene_name=SCENE_NAME, quality=quality,
+                                    scene_name=scene_name, quality=quality,
                                     timeout=self.render_timeout)
-        (run_dir / "render.log").write_text(outcome.output, encoding="utf-8")
-        self._step(run_dir, manifest, "render", started)
+        log = run_dir / f"render-{level}.log"
+        log.write_text(outcome.output, encoding="utf-8")
         if outcome.exit_code != 0:
-            raise RuntimeError(f"render failed (exit {outcome.exit_code}); see "
-                               f"{run_dir / 'render.log'}\n{outcome.output[-2000:]}")
-        videos = sorted((run_dir / "media").rglob(f"{SCENE_NAME}.mp4"),
+            raise RuntimeError(f"{level} render failed (exit {outcome.exit_code}); see {log}\n"
+                               f"{outcome.output[-2000:]}")
+        videos = sorted((run_dir / "media").rglob(f"{scene_name}.mp4"),
                         key=lambda p: p.stat().st_mtime)
-        if videos:
-            shutil.copy2(videos[-1], run_dir / "lesson.mp4")
-            manifest["video"] = str(run_dir / "lesson.mp4")
-            self.log(f"video -> {run_dir / 'lesson.mp4'}")
+        if not videos:
+            raise RuntimeError(f"{level}: Manim finished but wrote no {scene_name}.mp4")
+        shutil.copy2(videos[-1], out)
+
+    # ------------------------------------------------------------------ #
 
     def _plan(self, run_dir: Path, question: str, catalog: str, metas: dict) -> dict:
         prompt = plan_mod.planner_prompt(question, catalog)
@@ -204,3 +299,34 @@ class LessonRunner:
     @staticmethod
     def _save(run_dir: Path, manifest: dict) -> None:
         (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+
+
+def _number(value: float, unit: str) -> str:
+    unit = "" if unit in ("", "1", "dimensionless") else f" {unit}"
+    return f"{value:.4g}{unit}"
+
+
+def answer_markdown(lesson: dict, result) -> str:
+    """Level 1: the answer, the key equation, the numbers and whether they were checked."""
+    answer = lesson["answer"]
+    parts = [f"# {lesson.get('title') or 'Answer'}", "", answer["text"].strip(), ""]
+    if answer.get("equation"):
+        parts += ["$$", answer["equation"], "$$", ""]
+    names = answer.get("numbers") or []
+    if result is not None and names:
+        parts += ["| Quantity | Value | What it is |", "|---|---|---|"]
+        for name in names:
+            if name in result.quantities:
+                q = result.quantities[name]
+                parts.append(f"| `{name}` | {_number(q.value, q.unit)} | {q.description} |")
+            elif name in result.params:
+                parts.append(f"| `{name}` | {result.params[name]:.4g} | model parameter |")
+        parts.append("")
+    if result is not None:
+        passed = sum(c.passed for c in result.checks)
+        parts.append(f"**Checked:** {passed}/{len(result.checks)} physics checks of "
+                     f"`{result.model}` passed (see `checks.json`).")
+    else:
+        parts.append("**Unchecked:** no physics model fits this question, so nothing here "
+                     "was computed or checked.")
+    return "\n".join(parts) + "\n"

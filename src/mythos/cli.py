@@ -1,5 +1,8 @@
 """The math-to-manim-mythos command line.
 
+    m2m ask "why does a pendulum slow down?"      # level 1: a checked text answer
+    m2m more                                     # next level: plot, gif, video, explainer
+    m2m ask "..." --to gif                       # straight to a level
     math-to-manim-mythos run "explain quantum field theory" --render -q m
     math-to-manim-mythos run "the heat equation" --offline
     math-to-manim-mythos runs                # list on-disk runs
@@ -117,26 +120,55 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     return 1 if manifest.get("render_error") else 0
 
 
-def _cmd_lesson(args: argparse.Namespace) -> int:
+def _show(run_dir, manifest: dict, before: dict) -> None:
+    """Print the answer (when it is new) and every output this call added."""
     from pathlib import Path
 
-    from mythos.lesson.runner import LessonRunner
+    from mythos.lesson.runner import next_level
 
-    runner = LessonRunner(command=args.command, model=args.model, timeout=args.timeout)
-    if args.resume:
-        manifest = runner.resume(Path(args.resume), render=not args.no_render,
-                                 quality=args.quality)
-    else:
-        plan = None
-        if args.plan_file:
-            with open(args.plan_file, encoding="utf-8") as handle:
-                plan = json.load(handle)
-        prompt = args.prompt or (plan or {}).get("title")
-        if not prompt:
-            raise SystemExit("a prompt (or --plan-file) is required")
-        manifest = runner.run(prompt, render=not args.no_render, quality=args.quality,
-                              plan=plan)
-    print(manifest.get("video") or manifest["run_id"])
+    outputs = manifest.get("outputs", {})
+    if "text" in outputs and "text" not in before:
+        print(Path(outputs["text"]).read_text(encoding="utf-8"))
+    for level, path in outputs.items():
+        if level != "text" and level not in before:
+            print(f"{level:<10} {path}")
+    for level in manifest.get("skipped", []):
+        print(f"{level:<10} (none planned for this question)")
+    nxt = next_level(manifest)
+    sys.stdout.flush()
+    if nxt:
+        print(f"\nmore: m2m more {run_dir}   # next level: {nxt}", file=sys.stderr)
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    from mythos.lesson.runner import AskRunner
+
+    plan = None
+    if args.plan_file:
+        with open(args.plan_file, encoding="utf-8") as handle:
+            plan = json.load(handle)
+    prompt = args.prompt or (plan or {}).get("title")
+    if not prompt:
+        raise SystemExit("a question (or --plan-file) is required")
+    runner = AskRunner(command=args.command, model=args.model, timeout=args.timeout)
+    run_dir, manifest = runner.ask(prompt, to=args.to, quality=args.quality, plan=plan)
+    _show(run_dir, manifest, {})
+    return 0
+
+
+def _cmd_more(args: argparse.Namespace) -> int:
+    from pathlib import Path
+
+    from mythos.lesson.runner import AskRunner, latest_run
+
+    run_dir = latest_run() if args.run in (None, "last") else Path(args.run)
+    if not run_dir.exists():
+        from mythos.lesson.runner import default_ask_dir
+
+        run_dir = default_ask_dir() / args.run
+    before = dict(json.loads((run_dir / "manifest.json").read_text()).get("outputs", {}))
+    manifest = AskRunner().more(run_dir, to=args.to, quality=args.quality)
+    _show(run_dir, manifest, before)
     return 0
 
 
@@ -224,19 +256,29 @@ def build_parser() -> argparse.ArgumentParser:
 
     from mythos.stages import RESUME_POINTS
 
-    lesson = sub.add_parser(
-        "lesson", help="Short checked 2D learning video: 1 model call, physics from phy")
-    lesson.add_argument("prompt", nargs="?", default=None)
-    lesson.add_argument("--plan-file", default=None,
-                        help="use this plan JSON instead of asking the model")
-    lesson.add_argument("--resume", default=None, metavar="RUN_DIR",
-                        help="re-check and re-render a saved lesson run (no model call)")
-    lesson.add_argument("--no-render", action="store_true")
-    lesson.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
-    lesson.add_argument("--model", default=DEFAULT_MODEL)
-    lesson.add_argument("--command", default=DEFAULT_COMMAND)
-    lesson.add_argument("--timeout", type=float, default=600.0)
-    lesson.set_defaults(func=_cmd_lesson)
+    levels = ["text", "plot", "gif", "video", "explainer"]
+    ask = sub.add_parser(
+        "ask", help="Answer a question at a level: text, plot, gif, video or explainer")
+    ask.add_argument("prompt", nargs="?", default=None)
+    ask.add_argument("--to", default="text", choices=levels,
+                     help="highest level to make now (default text); every lower one is made too")
+    ask.add_argument("--plan-file", default=None,
+                     help="use this plan instead of calling the model")
+    ask.add_argument("-q", "--quality", default="l", choices=list("lmhpk"),
+                     help="Manim quality for video and explainer")
+    ask.add_argument("--model", default=DEFAULT_MODEL)
+    ask.add_argument("--command", default=DEFAULT_COMMAND)
+    ask.add_argument("--timeout", type=float, default=600.0)
+    ask.set_defaults(func=_cmd_ask)
+
+    more = sub.add_parser(
+        "more", help="Take a saved ask run up a level (no model call)")
+    more.add_argument("run", nargs="?", default=None,
+                      help="run id, path or 'last' (default)")
+    more.add_argument("--to", default=None, choices=levels,
+                      help="level to reach (default: the next one)")
+    more.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
+    more.set_defaults(func=_cmd_more)
 
     resume = sub.add_parser(
         "resume", help="Continue an earlier math-profile run from its saved files")
