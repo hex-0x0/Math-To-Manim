@@ -2,7 +2,7 @@
 
 Three ways to reach a reasoning model, one call signature:
 
-- ``claude`` (default): the Claude CLI, ``claude -p --model claude-fable-5-2``
+- ``claude`` (default): the Claude CLI, ``claude -p --model claude-opus-5-5``
 - ``codex``: the Codex CLI, ``codex exec --model <model> -``
 - ``fugu-api``: any OpenAI-compatible chat endpoint (Sakana Fugu Ultra)
 
@@ -127,6 +127,26 @@ def command_line_limit(executable: str) -> int:
     return _CREATE_PROCESS_LINE_LIMIT
 
 
+#: Every chain call is a pure text-in, text-out completion. Without these
+#: flags ``claude -p`` loads the full agent: built-in tool definitions, the
+#: user's MCP servers, plugins, skills and every CLAUDE.md up from the working
+#: directory — about 35k input tokens per call, measured, against about 3k
+#: with them. It also lets the model wander off into tool use.
+ISOLATION_FLAGS: tuple[str, ...] = (
+    "--tools", "",
+    "--strict-mcp-config",
+    "--disable-slash-commands",
+    "--setting-sources", "local",
+)
+
+
+def neutral_cwd() -> str:
+    """An empty working directory, so no project CLAUDE.md is picked up."""
+    path = Path(tempfile.gettempdir()) / "m2m-claude-cwd"
+    path.mkdir(exist_ok=True)
+    return str(path)
+
+
 def claude_cli_command(
     executable: str,
     *,
@@ -143,7 +163,8 @@ def claude_cli_command(
     command line fits the limit of the resolved executable; otherwise (and
     always off Windows) it goes through stdin.
     """
-    cmd = [executable, "-p", "--output-format", output_format, "--model", model]
+    cmd = [executable, "-p", "--output-format", output_format, "--model", model,
+           *ISOLATION_FLAGS]
     if system_extra:
         cmd += ["--append-system-prompt", system_extra]
     if os_name != "nt":
@@ -268,7 +289,7 @@ def _run_claude(executable: str, prompt: str, *, system_extra: str | None,
     for attempt in range(_CLI_CRASH_RETRIES + 1):
         completed = subprocess.run(
             cmd, input=stdin_prompt, text=True, capture_output=True,
-            encoding="utf-8", errors="replace", env=env,
+            encoding="utf-8", errors="replace", env=env, cwd=neutral_cwd(),
             timeout=timeout, check=False,
         )
         if completed.returncode not in _CRASH_EXIT_CODES:

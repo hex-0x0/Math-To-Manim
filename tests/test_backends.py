@@ -175,7 +175,7 @@ def test_prompt_always_goes_through_stdin_off_windows():
                                     prompt=SHORT_PROMPT, os_name="posix")
     assert stdin == SHORT_PROMPT
     assert cmd == ["/usr/bin/claude", "-p", "--output-format", "text", "--model", "m",
-                   "--append-system-prompt", CHARTER]
+                   *backends.ISOLATION_FLAGS, "--append-system-prompt", CHARTER]
 
 
 def test_claude_backend_runs_resolved_executable(monkeypatch):

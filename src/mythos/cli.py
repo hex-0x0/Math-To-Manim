@@ -74,6 +74,49 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 1 if manifest.get("render_error") else 0
 
 
+def _resolve_run_dir(target: str):
+    from pathlib import Path
+
+    from mythos.settings import default_runs_dir
+
+    path = Path(target)
+    if path.is_dir():
+        return path
+    runs_dir = default_runs_dir()
+    if target == "last":
+        candidates = sorted((p for p in runs_dir.iterdir()
+                             if (p / "manifest.json").exists()), reverse=True)
+        if not candidates:
+            raise SystemExit(f"no runs under {runs_dir}")
+        return candidates[0]
+    if (runs_dir / target).is_dir():
+        return runs_dir / target
+    raise SystemExit(f"no run {target!r} (looked for a directory and under {runs_dir})")
+
+
+def _cmd_resume(args: argparse.Namespace) -> int:
+    from mythos.companions import parse_companions
+    from mythos.harness import MythosHarness
+
+    run_dir = _resolve_run_dir(args.target)
+    fallbacks = (tuple(m.strip() for m in args.fallbacks.split(",") if m.strip())
+                 if args.fallbacks is not None else None)
+    try:
+        companions = parse_companions(args.companions)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    harness = MythosHarness(command=args.command, model=args.model,
+                            timeout=args.timeout, render_timeout=args.render_timeout,
+                            runs_dir=run_dir.parent, model_fallbacks=fallbacks)
+    try:
+        manifest = harness.resume(run_dir, render=args.render, quality=args.quality,
+                                  max_repairs=args.max_repairs, from_stage=args.from_stage,
+                                  companions=companions)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
+    return 1 if manifest.get("render_error") else 0
+
+
 def _cmd_doctor(args: argparse.Namespace) -> int:
     from mythos.doctor import run_doctor
 
@@ -149,12 +192,32 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--fallbacks", default=None,
                      help="comma-separated Anthropic fallback models via the "
                           "same CLI login (default: M2M_MODEL_FALLBACKS or "
-                          "claude-opus-4-8,claude-sonnet-5; '' disables)")
+                          "claude-sonnet-5-5; '' disables)")
     run.add_argument("--offline", action="store_true")
     run.add_argument("--max-repairs", type=int, default=None,
                      help="repair attempts (default: 3 for math, 4 for motion; "
                           "motion is capped at 4)")
     run.set_defaults(func=_cmd_run)
+
+    from mythos.stages import RESUME_POINTS
+
+    resume = sub.add_parser(
+        "resume", help="Continue an earlier math-profile run from its saved files")
+    resume.add_argument("target", help="run id under runs/mythos/, a run directory, "
+                                       "or 'last' for the newest run")
+    resume.add_argument("--from", dest="from_stage", default=None, choices=RESUME_POINTS,
+                        help="restart no later than this step (default: the first "
+                             "missing or unhealthy artifact)")
+    resume.add_argument("--render", action="store_true")
+    resume.add_argument("--companions", default="")
+    resume.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
+    resume.add_argument("--model", default=DEFAULT_MODEL)
+    resume.add_argument("--command", default=DEFAULT_COMMAND)
+    resume.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    resume.add_argument("--render-timeout", type=float, default=DEFAULT_RENDER_TIMEOUT)
+    resume.add_argument("--fallbacks", default=None)
+    resume.add_argument("--max-repairs", type=int, default=3)
+    resume.set_defaults(func=_cmd_resume)
 
     runs = sub.add_parser("runs", help="List on-disk runs, newest first")
     runs.add_argument("--limit", type=int, default=20)

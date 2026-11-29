@@ -60,7 +60,14 @@ from mythos.settings import (
     lean_project_dir,
     model_fallbacks_from_env,
 )
-from mythos.stages import OFFLINE_SCENE, STAGES, Stage, offline_artifact, validate_stage_artifact
+from mythos.stages import (
+    OFFLINE_SCENE,
+    RESUME_POINTS,
+    STAGES,
+    Stage,
+    offline_artifact,
+    validate_stage_artifact,
+)
 
 AGENT_DIR = Path(__file__).resolve().parent / "agents"
 
@@ -144,6 +151,45 @@ def repair_prompt(code: str, failure: str) -> str:
         f"CURRENT FILE:\n{code}\n\n"
         f"FAILURE OUTPUT (tail):\n{failure[-8000:]}"
     )
+
+
+def _load_artifact(run_dir: Path, stage: Stage) -> dict | None:
+    """A stage artifact from disk, or None when it is missing or unhealthy."""
+    path = run_dir / stage.artifact
+    if not path.exists():
+        return None
+    try:
+        artifact = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(artifact, dict) or validate_stage_artifact(stage.slug, artifact):
+        return None
+    return artifact
+
+
+def plan_resume(run_dir: Path, from_stage: str | None = None) -> tuple[int, bool]:
+    """Where a resumed run restarts: ``(first stage index to run, reuse_code)``.
+
+    The index is ``len(STAGES)`` when every stage artifact is reusable.
+    ``reuse_code`` is True only then, when a scene file exists and the
+    caller did not force codegen or an earlier step.
+    """
+    if from_stage is not None and from_stage not in RESUME_POINTS:
+        raise ValueError(f"unknown step {from_stage!r}; choose one of "
+                         f"{', '.join(RESUME_POINTS)}")
+    start = 0
+    while start < len(STAGES) and _load_artifact(run_dir, STAGES[start]) is not None:
+        start += 1
+    forced = RESUME_POINTS.index(from_stage) if from_stage else len(RESUME_POINTS)
+    if forced < len(STAGES):
+        start = min(start, forced)
+    reuse_code = (start == len(STAGES)
+                  and forced > RESUME_POINTS.index("codegen")
+                  and (run_dir / SCENE_FILE).exists())
+    if from_stage == "render" and not reuse_code:
+        raise ValueError("cannot resume from render: the run has no reusable "
+                         "scene file and complete stage artifacts")
+    return start, reuse_code
 
 
 def read_dossier(run_dir: Path) -> dict[str, Any]:
@@ -307,10 +353,64 @@ class MythosHarness:
                                 command=self.command, offline=self.offline)
         enter_stage(manifest, STAGES[0].slug)
         self._save(run_dir, manifest)
-        try:
-            return self._run_chain(prompt, run_dir, manifest, render=render,
+        return self._guarded_chain(prompt, run_dir, manifest, render=render,
                                    quality=quality, max_repairs=max_repairs,
                                    companions=tuple(companions))
+
+    def resume(
+        self,
+        run_dir: Path,
+        *,
+        render: bool = False,
+        quality: str = "l",
+        max_repairs: int = 3,
+        from_stage: str | None = None,
+        companions: tuple[Companion, ...] = (),
+    ) -> dict:
+        """Continue an earlier run from the files it left on disk.
+
+        Every stage artifact that exists and passes its health check is
+        reused; the chain restarts at the first missing or unhealthy one.
+        ``from_stage`` (a stage slug, ``"codegen"`` or ``"render"``) forces
+        a restart no later than that step. When all six artifacts are kept
+        and a scene file exists, codegen is skipped too unless forced.
+        """
+        run_dir = Path(run_dir)
+        manifest = migrate_manifest(read_manifest(run_dir))
+        prompt = str(manifest.get("prompt") or "").strip()
+        if not prompt:
+            raise ValueError(f"{run_dir} has no prompt in its manifest; cannot resume")
+        start, reuse_code = plan_resume(run_dir, from_stage)
+        label = (STAGES[start].slug if start < len(STAGES)
+                 else ("render" if reuse_code else "codegen"))
+
+        kept = {stage.slug for stage in STAGES[:start]}
+        if reuse_code:
+            kept.add("codegen")
+        manifest["stages"] = [r for r in manifest.get("stages", [])
+                              if r.get("stage") in kept]
+        for key in ("error", "failed_utc", "completed_utc", "render_error",
+                    "render_timed_out"):
+            manifest.pop(key, None)
+        manifest.setdefault("resumes", []).append({
+            "utc": datetime.now(timezone.utc).isoformat(),
+            "from": label,
+            "reused": sorted(kept),
+            "model": self.model,
+        })
+        enter_stage(manifest, label)
+        self._save(run_dir, manifest)
+        self.log(f"resuming {run_dir.name} from {label} "
+                 f"(reusing {len(kept)} step{'s' if len(kept) != 1 else ''})")
+        return self._guarded_chain(prompt, run_dir, manifest, render=render,
+                                   quality=quality, max_repairs=max_repairs,
+                                   companions=tuple(companions), start=start,
+                                   reuse_code=reuse_code)
+
+    def _guarded_chain(self, prompt: str, run_dir: Path, manifest: dict,
+                       **options: Any) -> dict:
+        try:
+            return self._run_chain(prompt, run_dir, manifest, **options)
         except BaseException as exc:
             # Without this record a crashed run is the same on disk as a run
             # in progress. status.stage keeps the step that failed.
@@ -323,11 +423,16 @@ class MythosHarness:
 
     def _run_chain(self, prompt: str, run_dir: Path, manifest: dict, *,
                    render: bool, quality: str, max_repairs: int,
-                   companions: tuple[Companion, ...] = ()) -> dict:
+                   companions: tuple[Companion, ...] = (), start: int = 0,
+                   reuse_code: bool = False) -> dict:
         prereq_cache = PrerequisiteCache.for_runs_dir(self.runs_dir)
 
         artifact: dict = {"user_prompt": prompt}
+        if start > 0:
+            artifact = _load_artifact(run_dir, STAGES[start - 1])
         for index, stage in enumerate(STAGES):
+            if index < start:
+                continue
             started = time.time()
             retried = False
             if self.offline:
@@ -348,7 +453,14 @@ class MythosHarness:
             self._save(run_dir, manifest)
             self.log(f"{stage.slug:<16} -> {stage.artifact}")
 
-        code_path, scene_name = self._codegen(run_dir, prompt, artifact, manifest)
+        if reuse_code:
+            code_path = run_dir / SCENE_FILE
+            scene_name = find_scene_class(code_path.read_text(encoding="utf-8"))
+            enter_stage(manifest, "verify")
+            self._save(run_dir, manifest)
+            self.log(f"{'codegen':<16} -> {SCENE_FILE} ({scene_name}, reused)")
+        else:
+            code_path, scene_name = self._codegen(run_dir, prompt, artifact, manifest)
         check = check_scene(code_path, prompt=prompt)
         record_check(run_dir, manifest, check)
 

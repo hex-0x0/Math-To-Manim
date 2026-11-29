@@ -57,6 +57,9 @@ STAGES: tuple[Stage, ...] = (
 
 STAGES_BY_SLUG: dict[str, Stage] = {stage.slug: stage for stage in STAGES}
 
+#: Steps ``resume --from`` can restart at, in chain order.
+RESUME_POINTS: tuple[str, ...] = tuple(stage.slug for stage in STAGES) + ("codegen", "render")
+
 
 def validate_stage_artifact(slug: str, artifact: Any) -> str | None:
     """Reject degenerate stage output before it poisons the chain.

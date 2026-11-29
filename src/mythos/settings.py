@@ -5,13 +5,13 @@ Values come from the process environment or from a local (gitignored)
 imported (existing environment variables win). Nothing else in the silo
 calls ``os.getenv``.
 
-    M2M_MODEL                 baseline model id            default claude-fable-5-2
+    M2M_MODEL                 baseline model id            default claude-opus-5-5
     M2M_COMMAND               backend: claude | codex | fugu-api | <cli path>
                                                            default claude
     M2M_TIMEOUT               seconds per model call       default 900
     M2M_MODEL_FALLBACKS       comma-separated Anthropic models tried, in order,
                               when the primary fails on the Claude CLI
-                              (''= disabled)                default claude-opus-4-8,claude-sonnet-5
+                              (''= disabled)                default claude-sonnet-5-5
     M2M_RENDER_TIMEOUT        render wall-clock seconds    default 1800
     M2M_RUNS_DIR              parent of the run ledger     default <checkout>/runs, or ./runs for a wheel install  (runs land in <dir>/mythos)
     M2M_MANIM                 manim launcher override      default: active interpreter's manim
@@ -59,7 +59,7 @@ def load_env_file(path: Path | None = None) -> None:
 
 load_env_file()
 
-DEFAULT_MODEL = os.getenv("M2M_MODEL") or "claude-fable-5-2"
+DEFAULT_MODEL = os.getenv("M2M_MODEL") or "claude-opus-5-5"
 DEFAULT_COMMAND = os.getenv("M2M_COMMAND", "claude")
 #: Where the defaults above came from, for ``doctor``'s configuration report.
 SETTING_SOURCES = {
@@ -74,7 +74,7 @@ MANIM_COMMAND_OVERRIDE = os.getenv("M2M_MANIM") or None
 #: model-specific reason (overload, not-found, 5xx). All of them run through
 #: the same Claude CLI subscription login — no API key involved. Haiku is
 #: deliberately absent: it is below the quality bar for reasoning stages.
-_FALLBACKS_DEFAULT = "claude-opus-4-8,claude-sonnet-5"
+_FALLBACKS_DEFAULT = "claude-sonnet-5-5"
 
 FUGU_DEFAULT_BASE_URL = "https://api.sakana.ai/v1"
 FUGU_API_KEY_ENV_CANDIDATES = ("FUGU_API_KEY", "SAKANA_API_KEY", "SAKAA_API_KEY")

@@ -24,7 +24,7 @@ from mythos.settings import model_fallbacks_from_env
 def test_default_fallback_chain_is_anthropic_no_haiku(monkeypatch):
     monkeypatch.delenv("M2M_MODEL_FALLBACKS", raising=False)
     chain = model_fallbacks_from_env()
-    assert chain == ("claude-opus-4-8", "claude-sonnet-5")
+    assert chain == ("claude-sonnet-5-5",)
     assert not any("haiku" in m for m in chain)
 
 
