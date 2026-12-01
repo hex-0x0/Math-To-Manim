@@ -268,7 +268,8 @@ class AskRunner:
                                  x_label=spec.get("x_label"), y_label=spec.get("y_label"))
             else:
                 phy_render.plot(result, spec["series"], out, title=title,
-                                notes=spec.get("notes") or (), t_max=spec.get("t_max"))
+                                notes=spec.get("notes") or (), t_max=spec.get("t_max"),
+                                log=bool(spec.get("log")))
             return
         if level == "gif":
             from phy import scene as phy_scene

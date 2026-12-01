@@ -70,6 +70,7 @@ def test_bad_beats_are_named(meta, beat, problem):
     ({"answer": {"text": "word " * 200}}, "words"),
     ({"figure": {"series": ["nope"]}}, "not in"),
     ({"figure": {"series": ["theta", "energy"]}}, "mix units"),
+    ({"figure": {"series": ["energy"], "log": "yes"}}, "log must be true or false"),
     ({"gif": "loop"}, "gif must be an object"),
     ({"video": [{"kind": "headline", "text": "x"}] * 3}, "limit is 2"),
     ({"params": {"mass": 2}}, "not a parameter"),
@@ -259,3 +260,11 @@ def test_pendulum_gif_shows_the_pendulum(tmp_path):
     lesson = json.loads((run_dir / "lesson.json").read_text())
     assert [i["type"] for i in lesson["model_meta"]["scene"]["items"]] == \
         ["anchor", "rod", "particle"]
+
+
+def test_log_figure_plots_magnitudes(tmp_path):
+    plan = {**SIM_PLAN, "figure": {"series": ["x"], "log": True}}
+    assert plan_mod.validate(plan, None) == []
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("spring", plan=plan, to="plot")
+    assert (run_dir / "figure.png").exists()

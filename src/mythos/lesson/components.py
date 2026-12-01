@@ -84,10 +84,22 @@ def _downsample(t: np.ndarray, *ys: np.ndarray, upto: float | None = None):
     return (t[::step],) + tuple(y[mask][::step] for y in ys)
 
 
-def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height: float) -> VGroup:
-    pad = 0.08 * ((hi - lo) or 1.0)
-    lo, hi = lo - pad, hi + pad
-    y_step = _nice_step(hi - lo)
+def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height: float,
+          log: bool = False) -> VGroup:
+    """Axes over time.
+
+    With ``log``, lo and hi are whole decades and the data are plotted as
+    ``log10(y) - lo``, so the time axis (always drawn at 0) sits at the bottom.
+    """
+    decade = 0.0
+    if log:
+        decade = lo
+        lo, hi = 0.0, hi - decade
+        y_step = 1.0 if hi <= 8 else 2.0
+    else:
+        pad = 0.08 * ((hi - lo) or 1.0)
+        lo, hi = lo - pad, hi + pad
+        y_step = _nice_step(hi - lo)
     axes = Axes(
         x_range=[0, t_max, _nice_step(t_max)],
         y_range=[lo, hi, y_step],
@@ -95,7 +107,12 @@ def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height
         axis_config={"color": MUTED, "include_numbers": True, "font_size": 20,
                      "decimal_number_config": {"num_decimal_places": _decimals(y_step)}},
         x_axis_config={"decimal_number_config": {"num_decimal_places": _decimals(_nice_step(t_max))}},
+        y_axis_config={"include_numbers": not log},
     )
+    if log:
+        axes.y_axis.add_labels({k: MathTex(f"10^{{{int(k + decade)}}}", font_size=26,
+                                           color=MUTED)
+                                for k in np.arange(lo, hi + 0.5, y_step)})
     x_label = Text("time (s)", font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
     y_lab = Text(y_label, font_size=20, color=MUTED).next_to(axes.y_axis, UP, buff=0.15)
     return VGroup(axes, x_label, y_lab)
@@ -187,13 +204,27 @@ def plot(scene: Scene, cap: Captions, beat: dict, data, meta):
     keys = beat["series"]
     t_max = float(beat.get("t_max", data["t"][-1]))
     t, *ys = _downsample(data["t"], *[data[k] for k in keys], upto=t_max)
+    log = bool(beat.get("log"))
+    unit = ", ".join(sorted({meta["series"][k]["unit"] for k in keys} - {""})) or "value"
+    if log:
+        signed = any(float(np.min(y)) < 0 for y in ys)
+        top = max(float(np.max(np.abs(y))) for y in ys)
+        floor = max(min(float(np.min(np.abs(y)[np.abs(y) > 0], initial=top)) for y in ys),
+                    top * 1e-12, 1e-300)
+        ys = [np.log10(np.maximum(np.abs(y), floor)) for y in ys]
+        unit = f"|{unit}|, log scale" if signed else f"{unit}, log scale"
+        lo_dec = float(np.floor(min(float(np.min(y)) for y in ys)))
+        hi_dec = max(float(np.ceil(max(float(np.max(y)) for y in ys))), lo_dec + 1)
+        ys = [y - lo_dec for y in ys]
     lo = min(float(np.min(y)) for y in ys)
     hi = max(float(np.max(y)) for y in ys)
-    mirror = [k for k in keys if "envelope" in k and meta["series"][k]["unit"] == "rad"]
+    if log:
+        lo, hi = lo_dec, hi_dec
+    mirror = [k for k in keys if not log and "envelope" in k
+              and meta["series"][k]["unit"] == "rad"]
     if mirror:
         lo = min(lo, -hi)
-    unit = ", ".join(sorted({meta["series"][k]["unit"] for k in keys} - {""})) or "value"
-    group = _axes(t_max, lo, hi, unit, width=11.5, height=5.0).shift(UP * 0.35)
+    group = _axes(t_max, lo, hi, unit, width=11.5, height=5.0, log=log).shift(UP * 0.35)
     axes = group[0]
     scene.play(FadeIn(group), run_time=0.6)
     cap.set(beat.get("caption"))

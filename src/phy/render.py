@@ -87,14 +87,31 @@ def _upto(result: Result, t_max: float | None) -> int | None:
 
 
 def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = None,
-         notes: Sequence[str] = (), t_max: float | None = None, force: bool = False) -> Path:
-    """One static figure of ``keys`` against time. ``notes`` may use ``{quantity}``."""
+         notes: Sequence[str] = (), t_max: float | None = None, log: bool = False,
+         force: bool = False) -> Path:
+    """One static figure of ``keys`` against time. ``notes`` may use ``{quantity}``.
+
+    ``log`` draws a log y axis of the magnitudes, for things that grow or decay
+    exponentially (then a straight line whose slope is the rate).
+    """
     _gate(result, force)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     with plt.rc_context(STYLE):
         fig, ax = plt.subplots(figsize=(9, 4.5))
-        _plot_series(ax, result, keys, upto=_upto(result, t_max))
+        if log:
+            upto = _upto(result, t_max)
+            signed = False
+            for k, style in _style_series(keys):
+                v = result.series[k].values[:upto]
+                signed |= bool(np.min(v) < 0)
+                ax.plot(result.t[:upto], np.abs(v), label=result.series[k].label, **style)
+            ax.set_yscale("log")
+            ax.set_xlabel("time (s)")
+            unit = ", ".join(sorted({result.series[k].unit for k in keys} - {""})) or "value"
+            ax.set_ylabel(f"|{unit}| (log scale)" if signed else f"{unit} (log scale)")
+        else:
+            _plot_series(ax, result, keys, upto=_upto(result, t_max))
         ax.set_title(title or REGISTRY[result.model].title)
         ax.legend(loc="upper right")
         if notes:

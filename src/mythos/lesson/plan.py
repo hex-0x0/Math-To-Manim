@@ -91,7 +91,8 @@ LEVELS
      "equation": "the one key equation in LaTeX, or null",
      "numbers": ["model or sim quantity names worth a table, most important first; [] if neither"]}}
 2. "figure": one static plot, or null if a plot would not help.
-   With a model or sim: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T = {{T_sim:.3f}} s"]}}
+   With a model or sim: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T = {{T_sim:.3f}} s"],
+                          "log": false}}
    With neither: {{"expression": "SymPy syntax", "var": "x", "range": [lo, hi], "params": {{}},
                    "title": "what the plot shows, <= 8 words", "x_label": "...", "y_label": "..."}}
    Keep expressions simple: no re()/im() wrappers, use real-valued forms.
@@ -109,7 +110,9 @@ BEAT KINDS (for "video" and "beats")
 - equation: {{"kind":"equation","latex":["part","part",...],"highlight":[indices],"caption":"..."}}
   latex is a list of MathTex parts so single terms can be highlighted. Symbols only, no measured values.
 - value: {{"kind":"value","text":"one striking number, e.g. Each swing keeps {{swing_ratio:.0%}} of its angle","caption":"..."}}
-- plot: {{"kind":"plot","series":["<series>",...],"t_max":<seconds>,"marks":[{{"t":"{{Td}}","label":"T_d = {{Td:.2f}} s"}}],"caption":"...","duration":<seconds to draw>}}
+- plot: {{"kind":"plot","series":["<series>",...],"t_max":<seconds>,"marks":[{{"t":"{{Td}}","label":"T_d = {{Td:.2f}} s"}}],"caption":"...","duration":<seconds to draw>,"log":false}}
+  Set "log": true (in a plot beat or the figure) for anything that grows or decays exponentially: on a log
+  axis it is a straight line whose slope is the rate, visible from the start. It plots magnitudes |value|.
 - rig: {{"kind":"rig","series":"<angle series>","t_max":<seconds>,"caption":"..."}}  (only for models with a rig)
 
 HARD RULES
@@ -199,6 +202,8 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
             ctx.errors.append(f"{at}: equation needs a non-empty latex list")
         if kind == "plot":
             ctx.series_list(f"{at}: plot", beat.get("series"))
+            if not isinstance(beat.get("log", False), bool):
+                ctx.errors.append(f"{at}: log must be true or false")
         if kind == "sim":
             if not ctx.meta.get("has_scene"):
                 ctx.errors.append(f"{at}: a sim beat needs a model or sim with a scene")
@@ -311,6 +316,8 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
             ctx.errors.append("figure must be an object or null")
         elif has_physics:
             ctx.series_list("figure", figure.get("series"))
+            if not isinstance(figure.get("log", False), bool):
+                ctx.errors.append("figure: log must be true or false")
             for note in figure.get("notes") or []:
                 ctx.prose("figure.notes", note)
         else:
