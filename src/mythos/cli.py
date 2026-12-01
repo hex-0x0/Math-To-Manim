@@ -153,7 +153,9 @@ def _cmd_more(args: argparse.Namespace) -> int:
         from mythos.lesson.runner import default_ask_dir
 
         run_dir = default_ask_dir() / args.run
-    before = dict(json.loads((run_dir / "manifest.json").read_text()).get("outputs", {}))
+    before = {level: path for level, path in
+              json.loads((run_dir / "manifest.json").read_text()).get("outputs", {}).items()
+              if Path(path).exists()}  # a deleted output is re-rendered, so report it
     manifest = AskRunner().more(run_dir, to=args.to, quality=args.quality)
     _show(run_dir, manifest, before)
     return 0

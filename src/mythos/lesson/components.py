@@ -383,7 +383,7 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
     from manim import DecimalNumber
 
     stamp = VGroup(Text("t =", font_size=22, color=MUTED),
-                   DecimalNumber(0, num_decimal_places=1, font_size=22, color=MUTED))
+                   DecimalNumber(0, num_decimal_places=1, font_size=34, color=MUTED))  # matches Text 22
     stamp.arrange(RIGHT, buff=0.12).to_corner(UP + RIGHT, buff=0.35)
     stamp[1].add_updater(lambda d: d.set_value(clock.get_value()))
     scene.play(*[FadeIn(mob) for mob in mobs], FadeIn(stamp), run_time=0.6)
