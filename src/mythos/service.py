@@ -19,7 +19,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from mythos.charters import get_profile
 from mythos.harness import MythosHarness
 from mythos.layout import MANIFEST_FILE, iter_run_dirs, read_manifest
 from mythos.lifecycle import (
@@ -94,7 +93,6 @@ class MythosService:
 
     def _build_harness(self, options: dict[str, Any]) -> MythosHarness:
         factory = self._harness_factory
-        get_profile(options.get("profile"))  # rejects unknown profiles
         return factory(
             command=options.get("command", DEFAULT_COMMAND),
             model=options.get("model", DEFAULT_MODEL),
@@ -149,7 +147,6 @@ class MythosService:
     def _new_job(self, prompt: str, **options: Any) -> Job:
         if not prompt or not prompt.strip():
             raise ValueError("prompt must be a non-empty string")
-        options["profile"] = get_profile(options.get("profile")).name
         job = Job(
             id=uuid.uuid4().hex[:12],
             prompt=prompt.strip(),

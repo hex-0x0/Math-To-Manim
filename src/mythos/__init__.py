@@ -10,7 +10,7 @@ The Mythos engine turns one sentence into a cinematic Manim film through a
 - ``mythos.cinematography``: the visual grammar (headlines, term zooms,
   pull-backs, glows — the Mythos house style)
 - ``mythos.charter``: the Cinematic Charter and model-output parsing
-- ``mythos.backends``: model backends (Claude CLI, Codex CLI, OpenAI-compatible)
+- ``mythos.backends``: the Claude CLI backend
 - ``mythos.settings``: every environment variable the silo reads
 - ``mythos.service``: job orchestration shared by every front door
 - ``mythos.api``: the REST API (FastAPI)

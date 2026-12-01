@@ -228,7 +228,7 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
                           f"{max_seconds:.0f} s")
 
 
-def _expression(ctx: _Context, where: str, spec: dict, sweep: bool = False) -> None:
+def _expression(ctx: _Context, where: str, spec: dict) -> None:
     """A no-physics figure: the expression must parse safely and every name needs a value."""
     from phy.sim import SpecError, parse
 
@@ -321,7 +321,7 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
             for note in figure.get("notes") or []:
                 ctx.prose("figure.notes", note)
         else:
-            _expression(ctx, "figure", figure, sweep=False)
+            _expression(ctx, "figure", figure)
 
     gif = plan.get("gif")
     if gif is not None:

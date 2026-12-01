@@ -6,8 +6,7 @@ imported (existing environment variables win). Nothing else in the silo
 calls ``os.getenv``.
 
     M2M_MODEL                 baseline model id            default claude-sonnet-5-5
-    M2M_COMMAND               backend: claude | codex | fugu-api | <cli path>
-                                                           default claude
+    M2M_COMMAND               the claude CLI to run (name or path)   default claude
     M2M_TIMEOUT               seconds per model call       default 900
     M2M_MODEL_FALLBACKS       comma-separated Anthropic models tried, in order,
                               when the primary fails on the Claude CLI
@@ -17,17 +16,10 @@ calls ``os.getenv``.
     M2M_MANIM                 manim launcher override      default: active interpreter's manim
     M2M_PREREQ_CACHE_TTL_DAYS prerequisite cache TTL       default 30
     M2M_LATEX_DEEP_CHECK      1/true/yes/on: also compile MathTex fragments with lualatex
-    M2M_TRACE_SCRUB_NAMES     comma-separated extra names removed from run traces
     M2M_LEAN_PROJECT          Lake project (requires Mathlib) that checks Companion.lean
                               default: unset, the Lean build is recorded as skipped
     M2M_COMPANION_TIMEOUT     seconds per companion build (pdflatex, lake)   default 900
-    FUGU_API_KEY | SAKANA_API_KEY | SAKAA_API_KEY       key for the fugu-api backend
-    FUGU_BASE_URL | SAKANA_BASE_URL | SAKAA_BASE_URL    OpenAI-compatible endpoint
-                                                           default https://api.sakana.ai/v1
 
-The archived pipeline's ``M2M2_*`` variables are deliberately not read: they
-configured a different engine, and silently retargeting this one would be a
-footgun. ``doctor`` points that out when it sees ``M2M2_MYTHOS_MODEL``.
 """
 
 from __future__ import annotations
@@ -74,10 +66,6 @@ MANIM_COMMAND_OVERRIDE = os.getenv("M2M_MANIM") or None
 #: deliberately absent: it is below the quality bar for reasoning stages.
 _FALLBACKS_DEFAULT = "claude-opus-5-5"
 
-FUGU_DEFAULT_BASE_URL = "https://api.sakana.ai/v1"
-FUGU_API_KEY_ENV_CANDIDATES = ("FUGU_API_KEY", "SAKANA_API_KEY", "SAKAA_API_KEY")
-_FUGU_BASE_URL_ENV_CANDIDATES = ("FUGU_BASE_URL", "SAKANA_BASE_URL", "SAKAA_BASE_URL")
-
 DEFAULT_PREREQ_CACHE_TTL_DAYS = 30
 
 
@@ -87,29 +75,6 @@ def model_fallbacks_from_env() -> tuple[str, ...]:
     if raw is None:
         raw = _FALLBACKS_DEFAULT
     return tuple(m.strip() for m in raw.split(",") if m.strip())
-
-
-def fugu_api_key_from_env() -> tuple[str | None, str | None]:
-    """Return (api_key, env_name) for the first configured Fugu key."""
-    for name in FUGU_API_KEY_ENV_CANDIDATES:
-        value = os.getenv(name)
-        if value:
-            return value, name
-    return None, None
-
-
-def fugu_base_url_from_env() -> str:
-    """Return the configured OpenAI-compatible base URL, without a trailing slash."""
-    for name in _FUGU_BASE_URL_ENV_CANDIDATES:
-        value = os.getenv(name)
-        if value:
-            return value.rstrip("/")
-    return FUGU_DEFAULT_BASE_URL
-
-
-def ignored_legacy_vars() -> tuple[str, ...]:
-    """Archived-pipeline variables present in the environment (never read)."""
-    return tuple(name for name in ("M2M2_MYTHOS_MODEL",) if os.getenv(name))
 
 
 def default_runs_dir() -> Path:
@@ -143,12 +108,6 @@ class PipelineSettings:
             "on",
         }
         return cls(prereq_cache_ttl_days=ttl, latex_deep_check=deep)
-
-
-def trace_scrub_names() -> tuple[str, ...]:
-    """Extra personal names the trace scrubber removes (M2M_TRACE_SCRUB_NAMES)."""
-    raw = os.getenv("M2M_TRACE_SCRUB_NAMES", "")
-    return tuple(n.strip() for n in raw.split(",") if n.strip())
 
 
 def lean_project_dir() -> str | None:

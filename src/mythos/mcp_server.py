@@ -102,8 +102,7 @@ class CreateAnimationInput(BaseModel):
     command: Optional[str] = Field(
         default=None,
         description=(
-            "Model backend for this run: claude, codex, or fugu-api. "
-            "Default: the server's configured backend."
+            "Claude CLI to run (name or path). Default: the server's configured one."
         ),
     )
     max_repairs: int = Field(
@@ -112,7 +111,6 @@ class CreateAnimationInput(BaseModel):
         le=10,
         description="Maximum model repairs after a failed check or render.",
     )
-    profile: Literal["math"] = Field(default="math", description="Prompt profile.")
 
 
 class RunIdInput(BaseModel):
@@ -188,7 +186,6 @@ def m2m_create_animation(params: CreateAnimationInput) -> str:
         "quality": params.quality,
         "offline": params.offline,
         "max_repairs": params.max_repairs,
-        "profile": params.profile,
     }
     if params.model:
         options["model"] = params.model

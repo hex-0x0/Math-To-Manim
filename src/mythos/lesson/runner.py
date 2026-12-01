@@ -46,7 +46,7 @@ from mythos.settings import DEFAULT_COMMAND, DEFAULT_MODEL, DEFAULT_TIMEOUT, def
 
 OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
            "video": "video.mp4", "explainer": "explainer.mp4"}
-SCENES = {"video": ("Video", "video"), "explainer": ("Explainer", "beats")}
+SCENES = {"video": "Video", "explainer": "Explainer"}  # classes in SCENE_SOURCE
 SCENE_FILE = "lesson_scene.py"
 SCENE_SOURCE = '''from pathlib import Path
 from manim import Scene
@@ -282,7 +282,7 @@ class AskRunner:
                               verified=result.verified, stamp=result.stamp())
             return
 
-        scene_name, _ = SCENES[level]
+        scene_name = SCENES[level]
         (run_dir / SCENE_FILE).write_text(SCENE_SOURCE, encoding="utf-8")
         outcome = render_scene_file(run_dir, scene_file=run_dir / SCENE_FILE,
                                     scene_name=scene_name, quality=quality,

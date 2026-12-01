@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from mythos import backends
-from mythos.backends import BackendAuthError, is_claude_cli_command
+from mythos.backends import BackendAuthError
 from mythos import companions as companions_mod
 from mythos.charter import CINEMATIC_CHARTER, JSON_CONTRACT, extract_json_object, extract_python_block
 from mythos.companions import Companion
@@ -293,8 +293,6 @@ class MythosHarness:
         except BackendAuthError:
             raise
         except RuntimeError as primary_exc:
-            if not is_claude_cli_command(self.command):
-                raise
             candidates = [m for m in self.model_fallbacks if m != self.model]
             if not candidates:
                 raise
@@ -460,7 +458,7 @@ class MythosHarness:
             self._save(run_dir, manifest)
             self.log(f"{'codegen':<16} -> {SCENE_FILE} ({scene_name}, reused)")
         else:
-            code_path, scene_name = self._codegen(run_dir, prompt, artifact, manifest)
+            code_path, scene_name = self._codegen(run_dir, prompt, manifest)
         check = check_scene(code_path, prompt=prompt)
         record_check(run_dir, manifest, check)
 
@@ -551,8 +549,7 @@ class MythosHarness:
     # Codegen / render / repair                                           #
     # ------------------------------------------------------------------ #
 
-    def _codegen(self, run_dir: Path, prompt: str, scene_spec: dict,
-                 manifest: dict) -> tuple[Path, str]:
+    def _codegen(self, run_dir: Path, prompt: str, manifest: dict) -> tuple[Path, str]:
         started = time.time()
         if self.offline:
             code = OFFLINE_SCENE

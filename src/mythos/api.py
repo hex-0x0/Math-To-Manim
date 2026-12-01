@@ -45,9 +45,8 @@ class RunRequest(BaseModel):
                           description="Deterministic rehearsal, no model calls")
     model: str = Field(default=DEFAULT_MODEL, description="Baseline model")
     command: str = Field(default=DEFAULT_COMMAND,
-                         description="Backend: claude, codex, or fugu-api")
+                         description="Claude CLI to run (name or path)")
     max_repairs: int = Field(default=3, ge=0, le=10)
-    profile: Literal["math"] = Field(default="math", description="Prompt profile")
 
 
 def create_app(service: MythosService | None = None) -> "FastAPI":
@@ -73,7 +72,6 @@ def create_app(service: MythosService | None = None) -> "FastAPI":
             model=request.model,
             command=request.command,
             max_repairs=request.max_repairs,
-            profile=request.profile,
         )
         return job.to_dict()
 

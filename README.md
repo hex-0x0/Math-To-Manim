@@ -221,7 +221,7 @@ Settings come from the environment or a local `.env`.
 | `M2M_TIMEOUT` | `900` | Seconds per model call (film mode) |
 | `M2M_RENDER_TIMEOUT` | `1800` | Seconds per render |
 | `M2M_RUNS_DIR` | `<checkout>/runs` | Parent folder of `mythos/` (film) and `ask/` |
-| `M2M_COMMAND` | `claude` | Backend CLI: `claude`, `codex`, `fugu-api` or a path |
+| `M2M_COMMAND` | `claude` | The Claude CLI to run (name or path) |
 
 The full list is in [`src/mythos/settings.py`](src/mythos/settings.py).
 

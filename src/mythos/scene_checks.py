@@ -345,7 +345,7 @@ def parse_latex(text: str) -> list[LatexIssue]:
             depth = 0
             start_line = tokens[index][2]
             while index < len(tokens):
-                kind, _, tok_line = tokens[index]
+                kind, _, _ = tokens[index]
                 index += 1
                 if kind == "LBRACK":
                     depth += 1

@@ -18,13 +18,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from mythos.backends import (
-    FUGU_API_COMMANDS,
-    BackendAuthError,
-    is_claude_cli_command,
-    resolve_command,
-    run_model,
-)
+from mythos.backends import BackendAuthError, resolve_command, run_model
 from mythos.render import render_dependency_guidance, resolve_manim
 from mythos.settings import (
     DEFAULT_COMMAND,
@@ -34,8 +28,6 @@ from mythos.settings import (
     ENV_FILE,
     SETTING_SOURCES,
     default_runs_dir,
-    fugu_api_key_from_env,
-    ignored_legacy_vars,
     model_fallbacks_from_env,
 )
 
@@ -56,13 +48,8 @@ def run_doctor(command: str = DEFAULT_COMMAND, model: str = DEFAULT_MODEL,
     print("configuration:")
     print(f"{_INFO}model:          {model}  (from {SETTING_SOURCES['model']})")
     fallbacks = model_fallbacks_from_env()
-    if is_claude_cli_command(command):
-        chain = " -> ".join([model, *[m for m in fallbacks if m != model]])
-        print(f"{_INFO}fallbacks:      {chain}  "
-              "(same CLI subscription login, no API key)")
-    for name in ignored_legacy_vars():
-        print(f"{_INFO}note: {name} is set but ignored "
-              "(archived-pipeline setting); use M2M_MODEL")
+    chain = " -> ".join([model, *[m for m in fallbacks if m != model]])
+    print(f"{_INFO}fallbacks:      {chain}  (same CLI subscription login, no API key)")
     print(f"{_INFO}command:        {command}  (from {SETTING_SOURCES['command']})")
     print(f"{_INFO}timeout:        {DEFAULT_TIMEOUT:.0f}s model / "
           f"{DEFAULT_RENDER_TIMEOUT:.0f}s render")
@@ -70,45 +57,35 @@ def run_doctor(command: str = DEFAULT_COMMAND, model: str = DEFAULT_MODEL,
           f"{'present (gitignored)' if ENV_FILE.exists() else 'none'}")
 
     print("backend:")
-    if command in FUGU_API_COMMANDS:
-        key, env_name = fugu_api_key_from_env()
-        if key:
-            print(f"{_OK}HTTP backend key found in {env_name}")
-        else:
-            failures += 1
-            print(f"{_BAD}no API key: set FUGU_API_KEY (or SAKANA_API_KEY)")
+    resolved = resolve_command(command)
+    if _which(resolved) or Path(resolved).exists():
+        print(f"{_OK}{command!r} resolves to {resolved}")
     else:
-        resolved = resolve_command(command)
-        if _which(resolved) or Path(resolved).exists():
-            print(f"{_OK}{command!r} resolves to {resolved}")
-        else:
-            failures += 1
-            print(f"{_BAD}{command!r} not found on PATH")
-        if ping:
-            chain = [model]
-            if is_claude_cli_command(command):
-                chain += [m for m in model_fallbacks_from_env() if m != model]
-            reachable = 0
-            for candidate in chain:
-                try:
-                    run_model("Reply with exactly: OK", command=command,
-                              model=candidate, timeout=120)
-                    reachable += 1
-                    print(f"{_OK}ping {candidate}: responding")
-                except BackendAuthError as exc:
-                    failures += 1
-                    print(f"{_BAD}ping {candidate}: "
-                          f"{str(exc).splitlines()[0]}")
-                    break  # a broken login is broken for every model
-                except Exception as exc:  # noqa: BLE001 — diagnostic surface
-                    print(f"{_INFO}ping {candidate}: unavailable "
-                          f"({type(exc).__name__}: {str(exc).splitlines()[0][:120]})")
-            if reachable == 0 and not failures:
+        failures += 1
+        print(f"{_BAD}{command!r} not found on PATH")
+    if ping:
+        chain = [model] + [m for m in fallbacks if m != model]
+        reachable = 0
+        for candidate in chain:
+            try:
+                run_model("Reply with exactly: OK", command=command,
+                          model=candidate, timeout=120)
+                reachable += 1
+                print(f"{_OK}ping {candidate}: responding")
+            except BackendAuthError as exc:
                 failures += 1
-                print(f"{_BAD}no model in the chain responded")
-        else:
-            print(f"{_INFO}auth not verified (rerun with --ping to walk the "
-                  "model chain with 1-line calls)")
+                print(f"{_BAD}ping {candidate}: "
+                      f"{str(exc).splitlines()[0]}")
+                break  # a broken login is broken for every model
+            except Exception as exc:  # noqa: BLE001 — diagnostic surface
+                print(f"{_INFO}ping {candidate}: unavailable "
+                      f"({type(exc).__name__}: {str(exc).splitlines()[0][:120]})")
+        if reachable == 0 and not failures:
+            failures += 1
+            print(f"{_BAD}no model in the chain responded")
+    else:
+        print(f"{_INFO}auth not verified (rerun with --ping to walk the "
+              "model chain with 1-line calls)")
 
     print("render toolchain:")
     manim_cmd = resolve_manim()

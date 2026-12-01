@@ -4,7 +4,6 @@ Contract under test:
 - model-specific failures walk M2M_MODEL_FALLBACKS in order and stick with
   the first model that answers (recorded in the manifest)
 - auth failures never fall back: a broken login is broken for every model
-- non-Claude backends (codex, fugu-api) never fall back
 """
 
 from __future__ import annotations
@@ -12,7 +11,7 @@ from __future__ import annotations
 import pytest
 
 import mythos.harness as harness_mod
-from mythos.backends import BackendAuthError, is_claude_cli_command
+from mythos.backends import BackendAuthError
 from mythos.harness import MythosHarness, SceneCheck
 from mythos.settings import model_fallbacks_from_env
 
@@ -36,13 +35,6 @@ def test_fallbacks_disabled_by_empty_string(monkeypatch):
 def test_fallbacks_custom_list(monkeypatch):
     monkeypatch.setenv("M2M_MODEL_FALLBACKS", " claude-sonnet-5 , claude-opus-4-8 ")
     assert model_fallbacks_from_env() == ("claude-sonnet-5", "claude-opus-4-8")
-
-
-def test_claude_cli_detection():
-    assert is_claude_cli_command("claude")
-    assert is_claude_cli_command(r"C:\Users\someone\bin\claude.cmd")
-    assert not is_claude_cli_command("codex")
-    assert not is_claude_cli_command("fugu-api")
 
 
 # --------------------------------------------------------------------- #
@@ -104,22 +96,6 @@ def test_auth_error_never_falls_back(tmp_path):
     assert harness.fallbacks_used == []
 
 
-def test_codex_backend_never_falls_back(tmp_path):
-    calls = []
-
-    def fail(prompt, *, system_extra=None, command, model, timeout):
-        calls.append(model)
-        raise RuntimeError("codex exploded")
-
-    harness = MythosHarness(runs_dir=tmp_path, command="codex",
-                            model="gpt-5.5",
-                            model_fallbacks=("claude-opus-4-8",),
-                            run_model=fail)
-    with pytest.raises(RuntimeError, match="codex exploded"):
-        harness._model("hello")
-    assert calls == ["gpt-5.5"]
-
-
 def test_manifest_records_fallback(tmp_path, monkeypatch):
     def flaky(prompt, *, system_extra=None, command, model, timeout):
         if model == "claude-fable-5":
@@ -129,7 +105,7 @@ def test_manifest_records_fallback(tmp_path, monkeypatch):
     harness = _harness(tmp_path, flaky)
     monkeypatch.setattr(
         harness_mod.MythosHarness, "_codegen",
-        lambda self, run_dir, prompt, spec, manifest: (
+        lambda self, run_dir, prompt, manifest: (
             run_dir / "mythos_scene.py", "FakeScene"))
     monkeypatch.setattr(
         harness_mod, "check_scene",

@@ -78,7 +78,7 @@ def harness(tmp_path, monkeypatch):
                             run_model=Mock(side_effect=AssertionError("model call")))
     monkeypatch.setattr(harness, "_run_stage", lambda *args: ({"mocked": True}, False))
 
-    def codegen(run_dir, prompt, scene_spec, manifest):
+    def codegen(run_dir, prompt, manifest):
         code_path = run_dir / "mythos_scene.py"
         code_path.write_text(SCENE, encoding="utf-8")
         return code_path, "Demo"
