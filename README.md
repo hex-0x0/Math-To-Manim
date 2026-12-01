@@ -1,13 +1,15 @@
 # Math-To-Manim (slim fork)
 
 Ask a question about a physics or math idea and get the answer at the level you
-need: a few sentences, a plot, a GIF, a short video or a full explainer. Claude
-plans it through the `claude` command-line tool and your existing Claude login.
-Every number comes from a physics model whose checks must pass first.
+need: a few sentences, a plot, a GIF, a short video or a full explainer. From the
+GIF up you watch a **simulated instance** of the system: the pendulum swinging,
+two gas parcels on a turning disk pulling apart. Every frame is drawn from
+solved equations, not animated by hand. Claude plans it through the `claude`
+command-line tool and your existing Claude login.
 
 | Command | What you get | Model calls | Typical time |
 |---|---|---|---|
-| `m2m ask "…"` | A checked text answer, then each higher level on request with `m2m more` | 1 | ~20 s for text |
+| `m2m ask "…"` | A text answer, then each higher level on request with `m2m more` | 1 | 20–80 s for text |
 | `m2m run "…"` | A long cinematic 3D film from the original six-stage Mythos chain. Good for the occasional showpiece. | 8 or more | 30 min or more |
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399.svg)](LICENSE)
@@ -61,37 +63,61 @@ you need.
 
 | Level | File | What it is | Time on top of the level below |
 |---|---|---|---|
-| `text` | `answer.md` | A few sentences, the key equation, and a table of the numbers with what each one means. Also printed in the terminal. | ~20 s (the one model call) |
-| `plot` | `figure.png` | A static figure of the model's series | ~2 s |
-| `gif` | `anim.gif` | A looping animation, with the system (e.g. the pendulum) moving beside its trace | ~15 s |
-| `video` | `video.mp4` | One or two Manim beats showing one idea in motion | ~10 s |
-| `explainer` | `explainer.mp4` | Up to 8 Manim beats with captions, 30–90 s | ~20 s |
+| `text` | `answer.md` | A few sentences, the key equation, and a table of the numbers with what each one means. Also printed in the terminal. | 20–80 s (the one model call) |
+| `plot` | `figure.png` | A static figure of the simulated series | ~2 s |
+| `gif` | `anim.gif` | The system itself moving, drawn from the simulation (matplotlib) | ~15 s |
+| `video` | `video.mp4` | The same simulation in Manim, plus at most one more beat | 20–50 s |
+| `explainer` | `explainer.mp4` | Up to 8 Manim beats with captions, 30–90 s, opening with the simulation | ~30–60 s |
 
 `more` never calls the model. It re-runs the physics (under a second, and its
 checks must pass again) and renders the next level from the same plan, so a
 higher level cannot disagree with a lower one.
 
+### Where the physics comes from
+
+The planner picks one of three sources, and every output says which:
+
+| Label | Source | What the checks prove |
+|---|---|---|
+| **Checked** | A hand-built `phy` model (today: the damped pendulum) | The numbers, and the physics against closed forms, limit cases and conservation laws |
+| **Simulated** | A simulation spec the planner writes for the question | The motion solves the stated equations accurately, and measured values match the stated theory. Not that the equations are the right physics. |
+| **Unchecked** | Nothing moves (e.g. "what does sin(x)/x look like?") | Nothing: text and a plot of the expression, no GIF or video |
+
+A **simulation spec** is data, not code: parameters, state variables with
+initial values, the time derivative of each, derived series, quantities to
+measure, checks, and a **scene** that says how to draw the system. For the
+magnetorotational instability it is Hill's equations for two parcels joined by
+a field line, drawn on a turning disk; see
+[`examples/plans/magnetorotational_instability.json`](examples/plans/magnetorotational_instability.json).
+`phy.sim` screens every expression against an allow-list of names and
+characters before SymPy parses it, solves the equations with SciPy (DOP853),
+and runs the checks:
+
+- the solver reaches the end with finite values;
+- a looser tolerance gives the same motion (to 1e-4);
+- declared invariants, such as energy, stay constant;
+- measured quantities match theory, e.g. the growth rate fitted from the run
+  equals the dispersion relation's 0.75 Ω. The spec must include at least one
+  such check.
+
+Scene items are particles (with trails), rods, springs, arrows, circles,
+turning disks, anchors and live text. Their positions are expressions of the
+simulated state, so the GIF (matplotlib) and the video and explainer (Manim)
+draw every frame from the same solved arrays.
+
 ### How a run works
 
-1. **Plan, with one model call.** Claude reads the list of available `phy`
-   models and returns one plan with a section for every level. Prose names
+1. **Plan, with one model call.** Claude reads the list of `phy` models and
+   returns one plan for every level: the physics source, the scene, the answer,
+   the figure, the GIF, the video beats and the explainer beats. Prose names
    numbers by placeholder, such as `{Td:.3f}`, and never types them. A plan is
-   sent back once with the reasons if it types a decimal, names an unknown
-   series or quantity, plots series with different units on one axis, or runs
-   too long.
-2. **Physics.** The chosen `phy` model runs and all of its checks must pass:
-   units, closed-form solutions, limit cases, conservation laws and solver
-   convergence. **If any check fails, nothing is rendered.**
+   sent back once with the reasons if it types a decimal, names something that
+   does not exist, writes an expression outside the allow-list, mixes units on
+   one axis, or runs too long.
+2. **Physics.** The model or simulation runs and all of its checks must pass.
+   **If any check fails, nothing is rendered.**
 3. **Fill.** The placeholders are filled from the computed quantities.
-4. **Render** each level up to the one asked for. The plot and GIF come from
-   `phy`'s matplotlib renderers. The video and explainer play the plan through a
-   fixed Manim template made of ready-made components. No model-written code runs.
-
-When no `phy` model fits the question, for example "what does sin(x)/x look
-like?", the planner leaves the model out. The answer is then marked
-**Unchecked**, and the plot and GIF draw the expression as written, with a
-small "unchecked" tag. A level the plan has nothing for is skipped and listed
-as skipped.
+4. **Render** each level up to the one asked for. No model-written code runs.
 
 ### Beat kinds (video and explainer)
 
@@ -101,7 +127,8 @@ as skipped.
 | `equation` | A LaTeX equation built term by term, with highlighted terms |
 | `value` | One computed number in large type, e.g. "Each swing keeps 53% of its angle" |
 | `plot` | Model series drawn over time, with marks at computed times |
-| `rig` | The physical system (e.g. the pendulum) moving next to its own trace |
+| `sim` | The scene playing: the simulated system moving, with a clock |
+| `rig` | The pendulum moving next to its own trace (pendulum model only) |
 
 ### Options
 
@@ -221,9 +248,20 @@ phy quick "exp(-a*t)*cos(3*t)" --var t -p a=0.3           # plot an expression a
 phy quick '\frac{\sin x}{x}' --range -20 20               # LaTeX input works too
 ```
 
-To add a topic to `m2m ask`, add a model under
-[`src/phy/models`](src/phy/models) with its own checks and import it in
-`src/phy/models/__init__.py`. The planner sees it on the next run.
+To make a topic **Checked** instead of **Simulated**, add a model under
+[`src/phy/models`](src/phy/models) with its own checks and a `scene`, and import
+it in `src/phy/models/__init__.py`. The planner prefers it from the next run on.
+
+Simulations and scenes also work from Python:
+
+```python
+from phy.sim import run
+from phy import scene
+
+result = run(spec)                      # spec: the "sim" object of a plan
+look, arrays = scene.evaluate(scene_spec, result.namespace(), len(result.t))
+scene.animate(look, arrays, result.t, "out/system.gif")
+```
 
 ## Tests
 

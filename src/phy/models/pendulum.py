@@ -187,3 +187,12 @@ def bob_xy(result: Result, key: str = "theta") -> tuple[np.ndarray, np.ndarray]:
 
 
 DampedPendulum.rig = staticmethod(bob_xy)
+#: What the swing looks like (see phy.scene): pivot, rod and bob, from the theta series.
+DampedPendulum.scene = {
+    "items": [
+        {"type": "anchor", "at": [0, 0]},
+        {"type": "rod", "from": [0, 0], "to": ["L*sin(theta)", "-L*cos(theta)"]},
+        {"type": "particle", "at": ["L*sin(theta)", "-L*cos(theta)"], "color": "blue",
+         "size": "l", "trail": 0.8},
+    ],
+}

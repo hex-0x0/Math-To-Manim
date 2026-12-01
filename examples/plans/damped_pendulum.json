@@ -29,17 +29,14 @@
   ]
  },
  "gif": {
-  "series": [
-   "theta",
-   "envelope"
-  ],
-  "t_max": 8
+  "t_max": 8,
+  "speed": 1
  },
  "video": [
   {
-   "kind": "rig",
-   "series": "theta",
+   "kind": "sim",
    "t_max": 10,
+   "speed": 1,
    "caption": "Each swing keeps {swing_ratio:.0%} of the last one's angle."
   }
  ],

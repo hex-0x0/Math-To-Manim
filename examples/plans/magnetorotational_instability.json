@@ -1,0 +1,282 @@
+{
+ "title": "What causes the magnetorotational instability",
+ "claim": "A weak magnetic field acts as a spring between gas parcels at different radii, and in a disk whose inner parts spin faster that spring makes the gap between them grow exponentially.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Two parcels joined by a magnetic field line in a Keplerian disk",
+  "params": {
+   "Omega": {
+    "value": 1.0,
+    "unit": "1/s",
+    "description": "orbital angular velocity at the reference radius"
+   },
+   "q": {
+    "value": 1.5,
+    "unit": "",
+    "description": "shear rate, 3/2 for a Keplerian disk"
+   },
+   "wA2": {
+    "value": 0.9375,
+    "unit": "1/s^2",
+    "description": "magnetic tension stiffness (Alfven frequency squared)"
+   },
+   "x0": {
+    "value": 0.001,
+    "unit": "L",
+    "description": "initial radial gap between the parcels"
+   },
+   "R0": {
+    "value": 3.0,
+    "unit": "L",
+    "description": "radius of the reference orbit"
+   },
+   "vis": {
+    "value": 0.5,
+    "unit": "",
+    "description": "drawing exaggeration of the offsets"
+   }
+  },
+  "state": {
+   "x": "x0",
+   "y": 0,
+   "vx": 0,
+   "vy": 0
+  },
+  "equations": {
+   "x": "vx",
+   "y": "vy",
+   "vx": "2*Omega*vy + 2*q*Omega**2*x - wA2*x",
+   "vy": "-2*Omega*vx - wA2*y"
+  },
+  "derived": {
+   "sep": {
+    "expr": "sqrt(x**2 + y**2)",
+    "label": "separation of the parcels",
+    "unit": "L"
+   }
+  },
+  "quantities": {
+   "s_sim": {
+    "expr": "x",
+    "reduce": "growth",
+    "unit": "1/s",
+    "description": "measured growth rate of the radial gap"
+   },
+   "s_theory": {
+    "expr": "sqrt((-(2*wA2+1*Omega**2)+sqrt(16*wA2*Omega**2+Omega**4))/2)",
+    "unit": "1/s",
+    "description": "growth rate from the dispersion relation"
+   },
+   "s_max": {
+    "expr": "q*Omega/2",
+    "unit": "1/s",
+    "description": "fastest possible growth rate, 3/4 of the orbital frequency"
+   },
+   "a_crit": {
+    "expr": "2*q*Omega**2",
+    "unit": "1/s^2",
+    "description": "field stiffness above which the instability switches off"
+   },
+   "T_e": {
+    "expr": "1/sqrt((-(2*wA2+1*Omega**2)+sqrt(16*wA2*Omega**2+Omega**4))/2)",
+    "unit": "s",
+    "description": "e-folding time of the gap"
+   },
+   "orbit_gain": {
+    "expr": "exp(2*pi/Omega*sqrt((-(2*wA2+1*Omega**2)+sqrt(16*wA2*Omega**2+Omega**4))/2))",
+    "unit": "",
+    "description": "factor by which the gap grows in one orbit"
+   }
+  },
+  "checks": {
+   "invariants": [],
+   "expect": [
+    {
+     "name": "measured growth matches the dispersion relation",
+     "value": "s_sim",
+     "equals": "s_theory",
+     "rtol": 0.03
+    },
+    {
+     "name": "this field strength gives the fastest growth, 3/4 Omega",
+     "value": "s_theory",
+     "equals": "s_max",
+     "rtol": 0.001
+    }
+   ]
+  },
+  "t_end": 12
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "disk",
+    "center": [
+     0,
+     0
+    ],
+    "radius": 4.2,
+    "angle": "Omega*t"
+   },
+   {
+    "type": "circle",
+    "center": [
+     0,
+     0
+    ],
+    "radius": "R0",
+    "dashed": true
+   },
+   {
+    "type": "spring",
+    "from": [
+     "(R0 - vis*x/2)*cos(Omega*t - vis*y/(2*R0))",
+     "(R0 - vis*x/2)*sin(Omega*t - vis*y/(2*R0))"
+    ],
+    "to": [
+     "(R0 + vis*x/2)*cos(Omega*t + vis*y/(2*R0))",
+     "(R0 + vis*x/2)*sin(Omega*t + vis*y/(2*R0))"
+    ],
+    "color": "purple"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "(R0 - vis*x/2)*cos(Omega*t - vis*y/(2*R0))",
+     "(R0 - vis*x/2)*sin(Omega*t - vis*y/(2*R0))"
+    ],
+    "color": "blue",
+    "size": "m",
+    "label": "inner parcel",
+    "trail": 3
+   },
+   {
+    "type": "particle",
+    "at": [
+     "(R0 + vis*x/2)*cos(Omega*t + vis*y/(2*R0))",
+     "(R0 + vis*x/2)*sin(Omega*t + vis*y/(2*R0))"
+    ],
+    "color": "orange",
+    "size": "m",
+    "label": "outer parcel",
+    "trail": 3
+   },
+   {
+    "type": "text",
+    "at": [
+     -4.8,
+     4.5
+    ],
+    "text": "separation {sep:.2f}"
+   }
+  ],
+  "view": [
+   -5,
+   5,
+   -5,
+   5
+  ]
+ },
+ "answer": {
+  "text": "Picture two gas parcels in a disk, one slightly inside the other, joined by a weak magnetic field line that acts like a spring. The inner parcel orbits faster, so the spring stretches and pulls it back. Losing angular momentum, it sinks inward and speeds up even more. The outer parcel gains angular momentum and drifts outward. The gap widens, the spring pulls harder, and the process runs away. Here the gap grows at {s_sim:.2f} per unit time, about {orbit_gain:.0f} times per orbit. It needs a weak field and an angular speed that falls with radius.",
+  "equation": "(s^2+\\omega_A^2)(s^2+\\omega_A^2-2q\\Omega^2)+4\\Omega^2 s^2=0",
+  "numbers": [
+   "s_sim",
+   "s_theory",
+   "s_max",
+   "a_crit",
+   "orbit_gain"
+  ]
+ },
+ "figure": {
+  "series": [
+   "sep"
+  ],
+  "t_max": 12,
+  "notes": [
+   "growth rate = {s_sim:.2f} per time unit",
+   "theory predicts {s_theory:.2f}"
+  ]
+ },
+ "gif": {
+  "t_max": 12,
+  "speed": 1.5
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 12,
+   "speed": 1.5,
+   "caption": "A magnetic spring links two parcels; the gap runs away."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "sep"
+   ],
+   "t_max": 12,
+   "marks": [
+    {
+     "t": "{T_e}",
+     "label": "e-fold time {T_e:.2f} s"
+    }
+   ],
+   "caption": "The gap grows exponentially, not steadily.",
+   "duration": 6
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "Why does a weak magnetic field destabilize a disk?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 12,
+   "speed": 1.5,
+   "caption": "Two parcels on a field line: inner fast, outer slow."
+  },
+  {
+   "kind": "headline",
+   "text": "The field line pulls like a spring."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "(s^2+\\omega_A^2)",
+    "(s^2+\\omega_A^2-2q\\Omega^2)",
+    "+4\\Omega^2 s^2",
+    "=0"
+   ],
+   "highlight": [
+    1
+   ],
+   "caption": "Shear from differential rotation fights the spring."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "sep"
+   ],
+   "t_max": 12,
+   "marks": [
+    {
+     "t": "{T_e}",
+     "label": "e-fold time {T_e:.2f} s"
+    }
+   ],
+   "caption": "The gap grows exponentially at the predicted rate.",
+   "duration": 6
+  },
+  {
+   "kind": "value",
+   "text": "Each orbit multiplies the gap by {orbit_gain:.0f}",
+   "caption": "Tiny wiggles become turbulence within a few orbits."
+  },
+  {
+   "kind": "headline",
+   "text": "Weak field plus shear makes disks unstable."
+  }
+ ]
+}

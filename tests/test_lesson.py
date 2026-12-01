@@ -17,7 +17,7 @@ GOOD = {
     "answer": {"text": "Drag takes energy. Each swing keeps {swing_ratio:.0%} of its angle.",
                "equation": "\\ddot\\theta = 0", "numbers": ["Td", "swing_ratio"]},
     "figure": {"series": ["theta", "envelope"], "t_max": 10, "notes": ["T_d = {Td:.3f} s"]},
-    "gif": {"series": ["theta"], "t_max": 3},
+    "gif": {"t_max": 3, "speed": 1},
     "video": [{"kind": "rig", "series": "theta", "t_max": 6}],
     "beats": [
         {"kind": "headline", "text": "Why does it stop?"},
@@ -33,9 +33,7 @@ SYMBOLIC = {
     "answer": {"text": "The sinc function wiggles and decays like one over x."},
     "figure": {"expression": "sin(a*x)/x", "var": "x", "range": [0.1, 20], "params": {"a": 1},
                "title": "The sinc function", "x_label": "x", "y_label": "sin(x)/x"},
-    "gif": {"expression": "sin(a*x)/x", "var": "x", "range": [0.1, 20], "params": {},
-            "sweep": ["a", 0.5, 2], "title": "Stretching sinc", "x_label": "x",
-            "y_label": "sin(ax)/x"},
+    "gif": None,
     "video": None,
     "beats": [{"kind": "equation", "latex": ["\\frac{\\sin x}{x}"]}],
 }
@@ -72,7 +70,7 @@ def test_bad_beats_are_named(meta, beat, problem):
     ({"answer": {"text": "word " * 200}}, "words"),
     ({"figure": {"series": ["nope"]}}, "not in"),
     ({"figure": {"series": ["theta", "energy"]}}, "mix units"),
-    ({"gif": {"series": []}}, "non-empty"),
+    ({"gif": "loop"}, "gif must be an object"),
     ({"video": [{"kind": "headline", "text": "x"}] * 3}, "limit is 2"),
     ({"params": {"mass": 2}}, "not a parameter"),
     ({"beats": [{"kind": "headline", "text": "x"}] * 9}, "limit is 8"),
@@ -94,8 +92,20 @@ def test_symbolic_plot_needs_labels():
 
 
 def test_symbolic_expression_needs_values():
-    gif = {**SYMBOLIC["gif"], "sweep": ["b", 0, 1]}
-    assert any("give values" in e for e in plan_mod.validate({**SYMBOLIC, "gif": gif}, None))
+    figure = {**SYMBOLIC["figure"], "expression": "sin(b*x)/x"}
+    assert any("unknown name" in e for e in plan_mod.validate({**SYMBOLIC, "figure": figure}, None))
+
+
+@pytest.mark.parametrize("expression", [
+    "__import__('os').system('true')", "x.real", "lambda: 1", "exec(1)", "x[0]"])
+def test_unsafe_expressions_are_refused(expression):
+    figure = {**SYMBOLIC["figure"], "expression": expression}
+    assert plan_mod.validate({**SYMBOLIC, "figure": figure}, None)
+
+
+def test_a_gif_needs_something_that_moves():
+    errors = plan_mod.validate({**SYMBOLIC, "gif": {"t_max": 3}}, None)
+    assert any("needs a model or sim" in e for e in errors)
 
 
 def test_fill_uses_computed_values():
@@ -141,13 +151,11 @@ def test_more_climbs_without_a_model_call(tmp_path):
 
 def test_symbolic_plan_is_marked_unchecked_and_skips_missing_levels(tmp_path):
     runner, _ = _runner(tmp_path, [])
-    run_dir, manifest = runner.ask("sinc", plan=SYMBOLIC, to="gif")
+    run_dir, manifest = runner.ask("sinc", plan=SYMBOLIC, to="plot")
     assert "**Unchecked:**" in (run_dir / "answer.md").read_text()
     assert json.loads((run_dir / "figure.json").read_text())["verified"] is None
-    assert (run_dir / "anim.gif").exists()
-    runner.render_timeout = 1  # video is null, so nothing renders
-    manifest = runner.more(run_dir)
-    assert manifest["skipped"] == ["video"] and next_level(manifest) == "explainer"
+    manifest = runner.more(run_dir, to="video")  # gif and video are null: nothing renders
+    assert manifest["skipped"] == ["gif", "video"] and next_level(manifest) == "explainer"
 
 
 def test_runner_sends_a_bad_plan_back_once(tmp_path):
@@ -155,3 +163,99 @@ def test_runner_sends_a_bad_plan_back_once(tmp_path):
     runner, prompts = _runner(tmp_path, [json.dumps(bad), json.dumps(GOOD)])
     runner.ask("q")
     assert len(prompts) == 2 and "typed number" in prompts[1]
+
+
+# --------------------------------------------------------------------- #
+# Simulated physics: a spec instead of a phy model                      #
+# --------------------------------------------------------------------- #
+
+SPRING = {
+    "title": "A mass on a spring",
+    "params": {"k": {"value": 4.0, "unit": "N/m", "description": "stiffness"},
+               "m": {"value": 1.0, "unit": "kg", "description": "mass"},
+               "x0": {"value": 1.0, "unit": "m", "description": "release point"}},
+    "state": {"x": "x0", "v": 0},
+    "equations": {"x": "v", "v": "-k/m*x"},
+    "derived": {"E": {"expr": "m*v**2/2 + k*x**2/2", "label": "energy", "unit": "J"}},
+    "quantities": {"T_sim": {"expr": "x", "reduce": "period", "unit": "s",
+                             "description": "measured period"},
+                   "T_theory": {"expr": "2*pi*sqrt(m/k)", "unit": "s",
+                                "description": "period from theory"}},
+    "checks": {"invariants": [{"name": "energy is conserved", "expr": "E", "rtol": 1e-6}],
+               "expect": [{"name": "period matches", "value": "T_sim", "equals": "T_theory",
+                           "rtol": 0.005}]},
+    "t_end": 8,
+}
+SPRING_SCENE = {"items": [
+    {"type": "anchor", "at": [-2, 0]},
+    {"type": "spring", "from": [-2, 0], "to": ["x", 0]},
+    {"type": "particle", "at": ["x", 0], "size": "l", "label": "m"},
+    {"type": "arrow", "from": ["x", 0.4], "vector": ["-k*x", 0], "scale": 0.1, "color": "red"},
+    {"type": "text", "at": [-2, -1], "text": "E = {E:.3f} J"},
+]}
+SIM_PLAN = {
+    "title": "Why a spring oscillates", "claim": "c", "model": None, "params": {},
+    "sim": SPRING, "scene": SPRING_SCENE,
+    "answer": {"text": "The period is {T_sim:.3f} s.", "numbers": ["T_sim", "T_theory"]},
+    "figure": {"series": ["x"], "notes": ["T = {T_sim:.2f} s"]},
+    "gif": {"t_max": 2, "speed": 1},
+    "video": [{"kind": "sim", "t_max": 4, "caption": "Watch it swing."}],
+    "beats": [{"kind": "headline", "text": "Why does a spring bounce?"},
+              {"kind": "sim", "t_max": 6, "caption": "Pulled back, every time."}],
+}
+
+
+def test_sim_plan_passes_and_measures_the_period():
+    from phy.sim import run
+
+    assert plan_mod.validate(SIM_PLAN, None) == []
+    result = run(SPRING)
+    assert result.verified, [c for c in result.checks if not c.passed]
+    assert result.quantities["T_sim"].value == pytest.approx(3.14159, rel=1e-4)
+
+
+def test_a_wrong_theory_fails_the_sim():
+    from phy.sim import run
+
+    wrong = {**SPRING, "quantities": {**SPRING["quantities"],
+                                      "T_theory": {"expr": "pi*sqrt(m/k)", "unit": "s"}}}
+    result = run(wrong)
+    assert not result.verified
+    assert any(not c.passed and c.name == "period matches" for c in result.checks)
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"scene": None}, "scene is required"),
+    ({"sim": {**SPRING, "equations": {"x": "v"}}}, "d/dt for exactly"),
+    ({"sim": {**SPRING, "state": {"x": "x0.real", "v": 0}}}, "only numbers"),
+    ({"sim": {**SPRING, "checks": {}}}, "at least one"),
+    ({"scene": {"items": [{"type": "particle", "at": ["y", 0]}]}}, "unknown name"),
+    ({"scene": {"items": [{"type": "blob", "at": [0, 0]}]}}, "type must be"),
+    ({"model": "damped_pendulum"}, "not both"),
+])
+def test_bad_sims_are_named(change, problem):
+    errors = plan_mod.validate({**SIM_PLAN, **change}, None)
+    assert any(problem in e for e in errors), errors
+
+
+def test_sim_runs_to_a_gif_of_the_system(tmp_path):
+    runner, _ = _runner(tmp_path, [])
+    run_dir, manifest = runner.ask("spring", plan=SIM_PLAN, to="gif")
+    assert "**Simulated:** 4/4 checks passed" in (run_dir / "answer.md").read_text()
+    stamp = json.loads((run_dir / "anim.json").read_text())
+    assert stamp["kind"] == "scene animation" and stamp["verified"] is True
+    lesson = json.loads((run_dir / "lesson.json").read_text())
+    assert [i["type"] for i in lesson["model_meta"]["scene"]["items"]] == \
+        ["anchor", "spring", "particle", "arrow", "text"]
+    import numpy as np
+
+    data = np.load(run_dir / "data.npz")
+    assert data["scene.2.at_x"][0] == pytest.approx(1.0) and "scene.4.text" in data
+
+
+def test_pendulum_gif_shows_the_pendulum(tmp_path):
+    runner, _ = _runner(tmp_path, [json.dumps(GOOD)])
+    run_dir, _ = runner.ask("q", to="gif")
+    lesson = json.loads((run_dir / "lesson.json").read_text())
+    assert [i["type"] for i in lesson["model_meta"]["scene"]["items"]] == \
+        ["anchor", "rod", "particle"]

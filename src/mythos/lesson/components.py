@@ -270,7 +270,133 @@ def rig(scene: Scene, cap: Captions, beat: dict, data, meta):
     scene.play(FadeOut(VGroup(ceiling, group, rod, bob, live, tip)), run_time=0.5)
 
 
-BEATS = {"headline": headline, "equation": equation, "value": value, "plot": plot, "rig": rig}
+#: phy.scene colours that are too dark on the black background.
+_ON_DARK = {"#0072B2": "#4FA3E0", "#888888": "#A0A0A0", "#DDDDDD": INK}
+
+
+def _scene_arrays(data, i: int, key: str):
+    return data[f"scene.{i}.{key}"]
+
+
+def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
+    """The simulated system moving: every frame is drawn from the solved arrays."""
+    from manim import Arrow, Circle, VMobject
+
+    from phy.scene import TYPES, frame_times, spring_points
+
+    look = meta["scene"]
+    t_all = data["t"]
+    t_max = float(beat.get("t_max") or min(float(t_all[-1]), 10.0))
+    speed = float(beat.get("speed", 1.0))
+    run_time = float(beat.get("duration") or frame_times(t_all, t_max, speed, 1)[-1] / speed)
+    x0, x1, y0, y1 = look["view"]
+    width, height = 12.4, 6.0
+    scale = min(width / (x1 - x0), height / (y1 - y0))
+    centre = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+    origin = UP * 0.45
+    clock = ValueTracker(0.0)
+
+    def m(xy):
+        xy = (np.asarray(xy, dtype=float) - centre) * scale
+        return origin + np.array([xy[0], xy[1], 0.0])
+
+    def val(i, key):
+        return float(np.interp(clock.get_value(), t_all, _scene_arrays(data, i, key)))
+
+    def P(i, key):
+        return np.array([val(i, f"{key}_x"), val(i, f"{key}_y")])
+
+    def colour(item):
+        return _ON_DARK.get(item["color"], item["color"])
+
+    def make(i, item):
+        kind, c = item["type"], colour(item)
+        if kind == "particle":
+            # Text is slow to build, so make the label once and only move copies of it.
+            tag = Text(item["label"], font_size=20, color=c) if item.get("label") else None
+
+            def draw():
+                p = m(P(i, "at"))
+                parts = [Dot(p, radius=0.05 + 0.011 * item["size"], color=c)]
+                if item["trail"] > 0:
+                    now = clock.get_value()
+                    mask = (t_all >= now - item["trail"]) & (t_all <= now)
+                    xs = _scene_arrays(data, i, "at_x")[mask]
+                    ys = _scene_arrays(data, i, "at_y")[mask]
+                    step = max(1, len(xs) // 80)
+                    pts = [m((x, y)) for x, y in zip(xs[::step], ys[::step])] + [p]
+                    if len(pts) > 1:
+                        parts.insert(0, VMobject(stroke_color=c, stroke_width=3,
+                                                 stroke_opacity=0.45).set_points_as_corners(pts))
+                if tag is not None:
+                    parts.append(tag.copy().next_to(p, UP + RIGHT, buff=0.08))
+                return VGroup(*parts)
+        elif kind == "rod":
+            def draw():
+                return Line(m(P(i, "from")), m(P(i, "to")), color="#BBBBBB", stroke_width=4)
+        elif kind == "spring":
+            def draw():
+                xs, ys = spring_points(P(i, "from"), P(i, "to"),
+                                       width=0.025 * max(x1 - x0, y1 - y0))
+                return VMobject(stroke_color=c, stroke_width=3).set_points_as_corners(
+                    [m((x, y)) for x, y in zip(xs, ys)])
+        elif kind == "arrow":
+            def draw():
+                a, v = P(i, "from"), P(i, "vector")
+                if np.hypot(*v) * scale < 1e-3:
+                    return VGroup()
+                return Arrow(m(a), m(a + v), buff=0, color=c, stroke_width=5)
+        elif kind in ("circle", "disk"):
+            def draw():
+                ctr, r = m(P(i, "center")), abs(val(i, "radius")) * scale
+                ring = Circle(radius=max(r, 1e-3), color=c, stroke_width=3).move_to(ctr)
+                if item.get("dashed"):
+                    from manim import DashedVMobject
+
+                    ring = DashedVMobject(ring, num_dashes=40)
+                parts = [ring]
+                if kind == "disk":
+                    ang = val(i, "angle")
+                    for k in range(6):
+                        a = ang + k * np.pi / 3
+                        parts.append(Line(ctr, ctr + r * np.array([np.cos(a), np.sin(a), 0]),
+                                          color=c, stroke_width=2, stroke_opacity=0.6))
+                return VGroup(*parts)
+        elif kind == "anchor":
+            def draw():
+                p = m(P(i, "at"))
+                return Line(p + LEFT * 0.6, p + RIGHT * 0.6, color=MUTED, stroke_width=6)
+        else:  # text
+            strings = _scene_arrays(data, i, "text")
+            cache: dict[str, Text] = {}
+
+            def draw():
+                k = int(np.clip(np.searchsorted(t_all, clock.get_value()), 0, len(t_all) - 1))
+                text = str(strings[k])
+                if text not in cache:
+                    cache[text] = Text(text, font_size=22, color=c)
+                return cache[text].copy().move_to(m(P(i, "at")), aligned_edge=LEFT)
+        assert kind in TYPES
+        return always_redraw(draw)
+
+    mobs = [make(i, item) for i, item in enumerate(look["items"])]
+    from manim import DecimalNumber
+
+    stamp = VGroup(Text("t =", font_size=22, color=MUTED),
+                   DecimalNumber(0, num_decimal_places=1, font_size=22, color=MUTED))
+    stamp.arrange(RIGHT, buff=0.12).to_corner(UP + RIGHT, buff=0.35)
+    stamp[1].add_updater(lambda d: d.set_value(clock.get_value()))
+    scene.play(*[FadeIn(mob) for mob in mobs], FadeIn(stamp), run_time=0.6)
+    cap.set(beat.get("caption"))
+    scene.play(clock.animate.set_value(t_max), run_time=run_time, rate_func=linear)
+    scene.wait(beat.get("hold", 1.0))
+    for mob in mobs + [stamp]:
+        mob.clear_updaters()
+    scene.play(FadeOut(VGroup(*mobs, stamp)), run_time=0.5)
+
+
+BEATS = {"headline": headline, "equation": equation, "value": value, "plot": plot, "rig": rig,
+         "sim": sim}
 
 
 def run_lesson(scene: Scene, folder: Path, key: str = "beats") -> None:

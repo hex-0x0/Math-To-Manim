@@ -30,38 +30,81 @@ MAX_SECONDS = 90.0
 MAX_VIDEO_BEATS = 2
 MAX_VIDEO_SECONDS = 25.0
 MAX_ANSWER_WORDS = 140
-KINDS = ("headline", "equation", "value", "plot", "rig")
+KINDS = ("headline", "equation", "value", "plot", "rig", "sim")
 #: A decimal number typed into prose, e.g. "2.016" (placeholders are allowed).
 _TYPED_DECIMAL = re.compile(r"(?<![{\w.])\d+\.\d+")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
-BEAT_SECONDS = {"headline": 3.0, "equation": 5.0, "value": 4.0, "plot": 9.0, "rig": 10.0}
+BEAT_SECONDS = {"headline": 3.0, "equation": 5.0, "value": 4.0, "plot": 9.0, "rig": 10.0,
+                "sim": 10.0}
 
 PLANNER_CHARTER = f"""You plan the answer to one physics question at five levels. The learner reads level 1
-first and may then ask for the next level, so every level must stand on its own and agree with the others.
+first and may then ask for the next level. The point is to SEE THE PHYSICS HAPPEN: from the gif up, the
+learner watches a simulated instance of the system moving in real space (parcels orbiting, a bob swinging,
+a charge spiralling), never a curve being traced. Every level must agree with the others.
 You do not write code. You return ONE JSON object and nothing else.
+
+WHERE THE PHYSICS COMES FROM (pick one)
+A. "model": a phy model from AVAILABLE MODELS, when one fits. It is fully checked and has its own scene.
+B. "sim": when no model fits but something moves, write a simulation spec. Python solves it and checks it:
+   {{"title": "...",
+     "params": {{"m": {{"value": 1.0, "unit": "kg", "description": "mass"}}, ...}},
+     "state": {{"x": "x0", "v": 0}},                  initial values: numbers or expressions of params
+     "equations": {{"x": "v", "v": "-k/m*x - c/m*v"}}, d/dt of EVERY state variable
+     "derived": {{"E": {{"expr": "m*v**2/2 + k*x**2/2", "label": "energy", "unit": "J"}}}},
+     "quantities": {{"T_sim": {{"expr": "x", "reduce": "period", "unit": "s", "description": "measured period"}},
+                    "T_theory": {{"expr": "2*pi*sqrt(m/k)", "unit": "s", "description": "period from theory"}}}},
+     "checks": {{"invariants": [{{"name": "energy is conserved", "expr": "E", "rtol": 1e-6}}],
+                "expect": [{{"name": "period matches 2 pi sqrt(m/k)", "value": "T_sim", "equals": "T_theory", "rtol": 0.01}}]}},
+     "t_end": 20}}
+   - Use the standard textbook model of the mechanism (e.g. Hill's equations with magnetic tension for the
+     MRI, Newton plus Lorentz force for a charge in a field), in units where the numbers are order 1.
+   - reduce is one of max, min, final, initial, mean, growth (exponential rate of |expr| over the second
+     half of the run), period. A quantity without reduce is an expression of params only (theory).
+   - Include at least one expect check that compares something MEASURED from the run with theory, and an
+     invariant whenever something is conserved. Use "atol" in expect when the theory value is 0.
+   - Expressions: SymPy syntax using only declared names, t, numbers, + - * / ** ( ) and sin cos tan exp
+     log sqrt abs atan2 sinh cosh tanh Max Min sign pi. Names must not be Python keywords.
+C. Neither ("model": null, "sim": null) only for questions with nothing that moves.
+
+"scene" (required with "sim"; optional with a model, which has its own): what the system looks like.
+   {{"items": [...], "view": [xmin, xmax, ymin, ymax]}}   positions are [x, y] expressions of t, state,
+   derived and params. Draw the system in real space, the way it would look, not a graph. Items:
+   {{"type":"particle","at":[x,y],"color":"blue","size":"s|m|l","label":"short name","trail":<seconds>}}
+   {{"type":"rod","from":[x,y],"to":[x,y]}}        {{"type":"spring","from":[x,y],"to":[x,y],"color":"purple"}}
+   {{"type":"arrow","from":[x,y],"vector":[vx,vy],"scale":1,"color":"red"}}   (force, velocity, field)
+   {{"type":"circle","center":[x,y],"radius":r,"dashed":true}}   {{"type":"anchor","at":[x,y]}} (a fixed support)
+   {{"type":"disk","center":[x,y],"radius":r,"angle":"Omega*t"}}  (a turning disk or frame, with spokes)
+   {{"type":"text","at":[x,y],"text":"separation {{sep:.2f}}"}}  (live values of state, derived, params, t)
+   colors: blue orange green red purple sky yellow grey white. Pick t_end, initial values and the view so
+   the motion is clearly visible and stays on screen for the whole run.
+   - Draw what an observer would see. If the system rotates or orbits, draw it in the lab frame: put the
+     bodies on their actual orbits (e.g. radius R0 + x at angle Omega*t + y/R0) and add a turning disk,
+     even if the equations are written in a rotating frame. Exaggerate small offsets with a scale
+     parameter so they are visible.
+   - A clock is drawn top right automatically; do not add a time label. Keep text inside the
+     view, near its top-left corner.
 
 LEVELS
 1. "answer" (always):
    {{"text": "3-6 plain sentences, <= {MAX_ANSWER_WORDS} words. No LaTeX and no braces except placeholders.",
      "equation": "the one key equation in LaTeX, or null",
-     "numbers": ["model quantity names worth a table, most important first; [] without a model"]}}
+     "numbers": ["model or sim quantity names worth a table, most important first; [] if neither"]}}
 2. "figure": one static plot, or null if a plot would not help.
-   With a model: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T_d = {{Td:.3f}} s"]}}
-   Without a model: {{"expression": "SymPy syntax, e.g. exp(-a*t)*cos(3*t)", "var": "t",
-                      "range": [lo, hi], "params": {{"a": 0.3}},
-                      "title": "what the plot shows, <= 8 words",
-                      "x_label": "what var is, with units or scale, e.g. wavenumber k v_A / Omega",
-                      "y_label": "what the curve is, e.g. growth rate / Omega"}}
-   Keep the expression as simple as the idea allows: no re()/im() wrappers, use real-valued forms.
-3. "gif": a short looping animation, or null.
-   With a model: {{"series": ["<series>",...], "t_max": <seconds, keep it under 12>}}
-   (the physical system moves beside its trace when the model has a rig).
-   Without a model: the figure's expression and labels with "sweep": ["<param>", from, to].
-4. "video": a list of 1-{MAX_VIDEO_BEATS} beats (<= {MAX_VIDEO_SECONDS:.0f} s) showing ONE idea in motion, or null.
-5. "beats": the explainer, a SHORT 2D learning video (30-{MAX_SECONDS:.0f} s), at most {MAX_BEATS} beats.
+   With a model or sim: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T = {{T_sim:.3f}} s"]}}
+   With neither: {{"expression": "SymPy syntax", "var": "x", "range": [lo, hi], "params": {{}},
+                   "title": "what the plot shows, <= 8 words", "x_label": "...", "y_label": "..."}}
+   Keep expressions simple: no re()/im() wrappers, use real-valued forms.
+3. "gif": the system moving (its scene), as a short loop: {{"t_max": <seconds>, "speed": <playback speed>}}.
+   null when there is no model or sim.
+4. "video": a list of 1-{MAX_VIDEO_BEATS} beats (<= {MAX_VIDEO_SECONDS:.0f} s) that SHOW the system moving: lead with a sim beat.
+   null when there is no model or sim.
+5. "beats": the explainer, a SHORT 2D learning video (30-{MAX_SECONDS:.0f} s), at most {MAX_BEATS} beats. When there is a
+   scene, show the system moving early (a sim beat) before equations and plots.
 
 BEAT KINDS (for "video" and "beats")
+- sim: {{"kind":"sim","t_max":<seconds of simulated time>,"speed":<playback speed>,"caption":"..."}}
+  (the scene playing; only with a model or sim)
 - headline: {{"kind":"headline","text":"a complete short sentence or question, <= 9 words"}}
 - equation: {{"kind":"equation","latex":["part","part",...],"highlight":[indices],"caption":"..."}}
   latex is a list of MathTex parts so single terms can be highlighted. Symbols only, no measured values.
@@ -70,20 +113,20 @@ BEAT KINDS (for "video" and "beats")
 - rig: {{"kind":"rig","series":"<angle series>","t_max":<seconds>,"caption":"..."}}  (only for models with a rig)
 
 HARD RULES
-1. Every number derived from the physics MUST be a placeholder naming a model quantity or parameter,
-   e.g. "{{Td:.3f}} s", "{{tau:.2f}} s", "{{swing_ratio:.0%}}". Never type a decimal like 2.016 yourself.
+1. Every number derived from the physics MUST be a placeholder naming a model or sim quantity or parameter,
+   e.g. "{{Td:.3f}} s", "{{s_sim:.2f}}", "{{swing_ratio:.0%}}". Never type a decimal like 2.016 in prose.
    Mark times "t" must be a placeholder naming a time quantity ("{{Td}}"); never a typed time.
-   Every series in one plot, gif or plot beat must have the same unit (they share one axis).
-2. Only use series and quantities that the chosen model lists, and read each description: say exactly
-   what the quantity is (an angle ratio is not an energy or height ratio). Set "params" only for
-   parameters it lists.
+   Every series in one plot or plot beat must have the same unit (they share one axis).
+2. Only use series and quantities that exist, and read each description: say exactly what the quantity
+   is (an angle ratio is not an energy or height ratio). With a model, set "params" only for parameters
+   it lists; with a sim, put every parameter in sim.params and leave "params" empty.
 3. One idea per beat. Captions <= 14 words, plain English, no jargon without a gloss.
 4. The explainer starts with a headline and ends with the single takeaway. Prefer showing over telling.
-5. Without a model there are no computed numbers: the answer and beats stay symbolic and qualitative.
 
 Return exactly:
 {{"title":"...","claim":"the one sentence to remember","model":"<model name or null>","params":{{}},
-  "answer":{{...}},"figure":{{...}} or null,"gif":{{...}} or null,"video":[...] or null,"beats":[...]}}
+  "sim":{{...}} or null,"scene":{{...}} or null,"answer":{{...}},"figure":{{...}} or null,
+  "gif":{{...}} or null,"video":[...] or null,"beats":[...]}}
 """
 
 
@@ -156,6 +199,12 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
             ctx.errors.append(f"{at}: equation needs a non-empty latex list")
         if kind == "plot":
             ctx.series_list(f"{at}: plot", beat.get("series"))
+        if kind == "sim":
+            if not ctx.meta.get("has_scene"):
+                ctx.errors.append(f"{at}: a sim beat needs a model or sim with a scene")
+            if "duration" not in beat:
+                seconds += float(beat.get("t_max", 10.0)) / float(beat.get("speed", 1.0) or 1.0) \
+                    - BEAT_SECONDS["sim"]
         if kind == "rig":
             if not ctx.meta.get("has_rig"):
                 ctx.errors.append(f"{at}: this model has no rig")
@@ -174,45 +223,74 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
                           f"{max_seconds:.0f} s")
 
 
-def _expression(ctx: _Context, where: str, spec: dict, sweep: bool) -> None:
-    """A no-model figure or gif: the expression must parse and every symbol needs a value."""
-    try:
-        from phy.render import parse_expression
+def _expression(ctx: _Context, where: str, spec: dict, sweep: bool = False) -> None:
+    """A no-physics figure: the expression must parse safely and every name needs a value."""
+    from phy.sim import SpecError, parse
 
-        expr = parse_expression(str(spec.get("expression", "")))
-    except (Exception, SystemExit) as exc:  # sympy raises many kinds
-        ctx.errors.append(f"{where}: expression does not parse ({exc})")
-        return
     var = spec.get("var", "x")
     known = {var} | set(spec.get("params") or {})
+    try:
+        parse(spec.get("expression", ""), known)
+    except SpecError as exc:
+        ctx.errors.append(f"{where}: {exc} (give every name other than {var!r} a value in params)")
     rng = spec.get("range")
     if not (isinstance(rng, list) and len(rng) == 2 and all(isinstance(v, (int, float)) for v in rng)):
         ctx.errors.append(f"{where}: range must be [lo, hi]")
-    if sweep:
-        sw = spec.get("sweep")
-        if not (isinstance(sw, list) and len(sw) == 3 and isinstance(sw[0], str)):
-            ctx.errors.append(f"{where}: sweep must be [\"param\", from, to]")
-        else:
-            known.add(sw[0])
     for key in ("title", "x_label", "y_label"):
         if not (isinstance(spec.get(key), str) and spec[key].strip()):
             ctx.errors.append(f"{where}: {key} is required so the plot says what it shows")
-    missing = sorted(str(s) for s in expr.free_symbols if str(s) not in known)
-    if missing:
-        ctx.errors.append(f"{where}: give values for {missing} in params")
+
+
+def physics_meta(plan: dict, model_meta: dict | None) -> tuple[dict | None, list[str]]:
+    """What the plan's physics offers (params, series, quantities, scene), and its problems."""
+    from phy.scene import check_scene
+
+    errors: list[str] = []
+    sim = plan.get("sim")
+    if plan.get("model") and sim:
+        return None, ["set either model or sim, not both"]
+    if plan.get("model"):
+        if model_meta is None:
+            return None, [f"unknown model {plan['model']!r}"]
+        meta = dict(model_meta)
+    elif sim:
+        from phy.sim import SimSpec, check_spec
+
+        errors += check_spec(sim)
+        if errors:
+            return None, errors
+        meta = SimSpec.from_dict(sim).describe()
+        if plan.get("params"):
+            errors.append("params: with a sim, put parameters in sim.params")
+    else:
+        return None, []
+    scene = plan.get("scene")
+    if scene is not None:
+        names = set(meta.get("series", {})) | set(meta.get("params", {}))
+        errors += check_scene(scene, names)
+        meta["has_scene"] = True
+    elif sim:
+        errors.append("scene is required with a sim: it is what the learner watches")
+    return meta, errors
 
 
 def validate(plan: Any, model_meta: dict | None) -> list[str]:
-    """Problems with a plan; empty means every level can be filled and rendered."""
+    """Problems with a plan; empty means every level can be filled and rendered.
+
+    ``model_meta`` is the phy model's description when the plan names one.
+    """
     if not isinstance(plan, dict):
         return ["the plan is not a JSON object"]
-    ctx = _Context(model_meta)
-    has_model = bool(plan.get("model"))
-    if has_model and model_meta is None:
-        return [f"unknown model {plan['model']!r}"]
-    for key in (plan.get("params") or {}):
-        if key not in ctx.meta.get("params", {}):
-            ctx.errors.append(f"params: {key!r} is not a parameter of the model")
+    meta, errors = physics_meta(plan, model_meta)
+    if meta is None and errors:
+        return errors
+    ctx = _Context(meta)
+    ctx.errors += errors
+    has_physics = meta is not None
+    if plan.get("model"):
+        for key in (plan.get("params") or {}):
+            if key not in ctx.meta.get("params", {}):
+                ctx.errors.append(f"params: {key!r} is not a parameter of the model")
 
     answer = plan.get("answer")
     if not isinstance(answer, dict) or not isinstance(answer.get("text"), str) or not answer["text"]:
@@ -222,23 +300,29 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
         words = len(_PLACEHOLDER.sub("N", answer["text"]).split())
         if words > MAX_ANSWER_WORDS:
             ctx.errors.append(f"answer.text: {words} words; the limit is {MAX_ANSWER_WORDS}")
-        # Without a model there is nothing to tabulate, so the list is ignored.
-        for name in (answer.get("numbers") or []) if has_model else []:
+        # Without physics there is nothing to tabulate, so the list is ignored.
+        for name in (answer.get("numbers") or []) if has_physics else []:
             if name not in ctx.names:
                 ctx.errors.append(f"answer.numbers: {name!r} is not a model quantity")
 
-    for key, sweep in (("figure", False), ("gif", True)):
-        spec = plan.get(key)
-        if spec is None:
-            continue
-        if not isinstance(spec, dict):
-            ctx.errors.append(f"{key} must be an object or null")
-        elif has_model:
-            ctx.series_list(key, spec.get("series"))
-            for note in spec.get("notes") or []:
-                ctx.prose(f"{key}.notes", note)
+    figure = plan.get("figure")
+    if figure is not None:
+        if not isinstance(figure, dict):
+            ctx.errors.append("figure must be an object or null")
+        elif has_physics:
+            ctx.series_list("figure", figure.get("series"))
+            for note in figure.get("notes") or []:
+                ctx.prose("figure.notes", note)
         else:
-            _expression(ctx, key, spec, sweep)
+            _expression(ctx, "figure", figure, sweep=False)
+
+    gif = plan.get("gif")
+    if gif is not None:
+        if not isinstance(gif, dict):
+            ctx.errors.append("gif must be an object or null")
+        elif not ctx.meta.get("has_scene"):
+            ctx.errors.append("gif shows the system moving, so it needs a model or sim with a "
+                              "scene; set it to null otherwise")
 
     if plan.get("video") is not None:
         _beats(ctx, "video", plan["video"], MAX_VIDEO_BEATS, MAX_VIDEO_SECONDS)

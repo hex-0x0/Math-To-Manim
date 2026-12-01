@@ -83,6 +83,7 @@ def model_catalog() -> tuple[str, dict[str, dict]]:
         cls = REGISTRY[name]
         meta = cls.describe()
         meta["has_rig"] = hasattr(cls, "rig")
+        meta["has_scene"] = hasattr(cls, "scene")
         metas[name] = meta
     return json.dumps(list(metas.values()), separators=(",", ":")), metas
 
@@ -184,7 +185,7 @@ class AskRunner:
                quality: str) -> None:
         if to not in LEVELS:
             raise ValueError(f"level must be one of {LEVELS}")
-        result, lesson = self._physics(run_dir, manifest, plan, metas)
+        result, lesson, scene = self._physics(run_dir, manifest, plan, metas)
         for level in LEVELS[:LEVELS.index(to) + 1]:
             out = run_dir / OUTPUTS[level]
             if level in manifest["outputs"] and out.exists():
@@ -196,37 +197,59 @@ class AskRunner:
                 continue
             started = time.time()
             self.log(f"{level}: rendering")
-            self._render(level, run_dir, lesson, result, quality)
+            self._render(level, run_dir, lesson, result, scene, quality)
             manifest["outputs"][level] = str(out)
             self._step(run_dir, manifest, level, started)
         manifest["level"] = max((lv for lv in manifest["outputs"]), key=LEVELS.index,
                                 default=None)
 
     def _physics(self, run_dir: Path, manifest: dict, plan: dict, metas: dict):
-        """Run and check the model; write checks.json, data.npz, lesson.json."""
-        started = time.time()
-        result, values, meta = None, {}, None
-        if plan.get("model"):
-            from phy.checks import report
-            from phy.models import get
+        """Run and check the model or sim; write checks.json, data.npz, lesson.json.
 
-            result = get(plan["model"])(**(plan.get("params") or {})).run()
+        Returns the result (None without physics), the filled lesson, and the
+        evaluated scene ``(meta, arrays)`` (None without one).
+        """
+        from phy import scene as phy_scene
+        from phy.checks import report
+
+        started = time.time()
+        result, values, meta, scene = None, {}, None, None
+        if plan.get("model") or plan.get("sim"):
+            if plan.get("model"):
+                from phy.models import REGISTRY, get
+
+                result = get(plan["model"])(**(plan.get("params") or {})).run()
+                meta = metas[plan["model"]] | {"params": result.params}
+                look = plan.get("scene") or getattr(REGISTRY[plan["model"]], "scene", None)
+            else:
+                from phy.sim import SimSpec
+                from phy.sim import run as run_sim
+
+                result = run_sim(SimSpec.from_dict(plan["sim"]))
+                meta = result.spec.describe() | {"has_scene": True}
+                look = plan["scene"]
             (run_dir / "checks.json").write_text(
                 json.dumps(result.stamp(), indent=1, default=float), encoding="utf-8")
             if not result.verified:
                 raise PhysicsCheckFailed("physics checks failed; not rendering:\n"
                                          + report(result.checks))
-            np.savez_compressed(run_dir / "data.npz", t=result.t,
-                                **{k: s.values for k, s in result.series.items()})
+            arrays = {k: s.values for k, s in result.series.items()}
+            if look:
+                env = {"t": result.t} | arrays | result.params
+                scene = phy_scene.evaluate(look, env, len(result.t))
+                meta["scene"] = scene[0]
+                arrays |= {f"scene.{k}": v for k, v in scene[1].items()}
+            np.savez_compressed(run_dir / "data.npz", t=result.t, **arrays)
             values = {k: q.value for k, q in result.quantities.items()} | result.params
-            meta = metas[plan["model"]] | {"params": result.params}
-            self.log(f"physics: {len(result.checks)} checks passed")
+            self.log(f"physics: {len(result.checks)} checks passed"
+                     + (" (simulated)" if plan.get("sim") else ""))
         lesson = plan_mod.fill(plan, values) | {"model_meta": meta}
         (run_dir / "lesson.json").write_text(json.dumps(lesson, indent=1), encoding="utf-8")
         self._step(run_dir, manifest, "physics", started)
-        return result, lesson
+        return result, lesson, scene
 
-    def _render(self, level: str, run_dir: Path, lesson: dict, result, quality: str) -> None:
+    def _render(self, level: str, run_dir: Path, lesson: dict, result, scene,
+                quality: str) -> None:
         out = run_dir / OUTPUTS[level]
         if level == "text":
             out.write_text(answer_markdown(lesson, result), encoding="utf-8")
@@ -235,21 +258,27 @@ class AskRunner:
         from phy import render as phy_render
 
         title = lesson.get("title")
-        if level in ("plot", "gif"):
-            spec = lesson[LEVEL_KEYS[level]]
+        if level == "plot":
+            spec = lesson["figure"]
             if result is None:
                 lo, hi = spec["range"]
-                sweep = tuple(spec["sweep"]) if level == "gif" else None
                 phy_render.quick(spec["expression"], out, var=spec.get("var", "x"),
-                                 lo=lo, hi=hi, params=spec.get("params") or {}, sweep=sweep,
+                                 lo=lo, hi=hi, params=spec.get("params") or {},
                                  title=spec.get("title") or title,
                                  x_label=spec.get("x_label"), y_label=spec.get("y_label"))
-            elif level == "plot":
+            else:
                 phy_render.plot(result, spec["series"], out, title=title,
                                 notes=spec.get("notes") or (), t_max=spec.get("t_max"))
-            else:
-                phy_render.animate(result, spec["series"], out, title=title, fps=15,
-                                   dpi=72, t_max=spec.get("t_max", 10.0))
+            return
+        if level == "gif":
+            from phy import scene as phy_scene
+
+            if scene is None:
+                raise RuntimeError("gif: this run has no scene to animate")
+            spec = lesson["gif"]
+            phy_scene.animate(scene[0], scene[1], result.t, out, t_max=spec.get("t_max"),
+                              speed=float(spec.get("speed", 1.0)), title=title,
+                              verified=result.verified, stamp=result.stamp())
             return
 
         scene_name, _ = SCENES[level]
@@ -324,7 +353,13 @@ def answer_markdown(lesson: dict, result) -> str:
             elif name in result.params:
                 parts.append(f"| `{name}` | {result.params[name]:.4g} | model parameter |")
         parts.append("")
-    if result is not None:
+    if result is not None and getattr(result, "kind", "") == "simulated":
+        passed = sum(c.passed for c in result.checks)
+        parts.append(f"**Simulated:** {passed}/{len(result.checks)} checks passed (see "
+                     "`checks.json`): the motion solves the stated equations accurately and "
+                     "the measured values match the stated theory. Whether those equations are "
+                     "the right physics is not checked.")
+    elif result is not None:
         passed = sum(c.passed for c in result.checks)
         parts.append(f"**Checked:** {passed}/{len(result.checks)} physics checks of "
                      f"`{result.model}` passed (see `checks.json`).")
