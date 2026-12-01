@@ -1,4 +1,6 @@
-"""Matplotlib renderers: static plots, animations, and the quick no-check tier.
+"""Matplotlib renderers: static plots and the quick no-check tier.
+
+Animations of the system itself live in :mod:`phy.scene`.
 
 Every output gets a sidecar ``<name>.json`` with its provenance (model, params,
 code hash, check results). A result whose checks failed is refused unless
@@ -64,6 +66,15 @@ def _style_series(keys: Sequence[str]):
             yield k, dict(color=next(colors), lw=1.8)
 
 
+def y_label(result: Result, keys: Sequence[str]) -> str:
+    """The series name for one series (with its unit), else the shared unit."""
+    units = sorted({result.series[k].unit for k in keys} - {""})
+    if len(keys) == 1:
+        label = result.series[keys[0]].label.replace("$", "")
+        return f"{label} ({units[0]})" if units else label
+    return ", ".join(units) or "value"
+
+
 def _plot_series(ax, result: Result, keys: Sequence[str], upto: int | None = None,
                  mirror_envelopes: bool = True):
     lines = {}
@@ -73,9 +84,8 @@ def _plot_series(ax, result: Result, keys: Sequence[str], upto: int | None = Non
         lines[k], = ax.plot(t, s.values[:upto], label=s.label, **style)
         if mirror_envelopes and "envelope" in k and s.unit == "rad":
             ax.plot(t, -s.values[:upto], **style)
-    units = {result.series[k].unit for k in keys}
     ax.set_xlabel("time (s)")
-    ax.set_ylabel(", ".join(sorted(u for u in units if u)) or "value")
+    ax.set_ylabel(y_label(result, keys))
     return lines
 
 
@@ -108,7 +118,7 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
                 ax.plot(result.t[:upto], np.abs(v), label=result.series[k].label, **style)
             ax.set_yscale("log")
             ax.set_xlabel("time (s)")
-            unit = ", ".join(sorted({result.series[k].unit for k in keys} - {""})) or "value"
+            unit = y_label(result, keys)
             ax.set_ylabel(f"|{unit}| (log scale)" if signed else f"{unit} (log scale)")
         else:
             _plot_series(ax, result, keys, upto=_upto(result, t_max))
@@ -123,77 +133,6 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
         fig.savefig(out)
         plt.close(fig)
     _write_stamp(out, result.stamp() | {"kind": "plot", "series": list(keys)})
-    return out
-
-
-def animate(result: Result, keys: Sequence[str], out: Path, *, speed: float = 1.0,
-            fps: int = 30, title: str | None = None, rig_key: str | None = None,
-            t_max: float | None = None, dpi: float | None = None,
-            force: bool = False) -> Path:
-    """Curves drawn in time, with the model's rig (e.g. the pendulum) beside them.
-
-    ``out`` ending in .gif writes a GIF, anything else an MP4 through ffmpeg.
-    """
-    _gate(result, force)
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    model = REGISTRY[result.model]
-    rig = getattr(model, "rig", None)
-    rig_key = rig_key or keys[0]
-    end = _upto(result, t_max)
-    t = result.t[:end]
-    n_frames = max(2, int(t[-1] / speed * fps))
-    idx = np.linspace(0, len(t) - 1, n_frames).astype(int)
-
-    with plt.rc_context(STYLE):
-        if rig is not None:
-            fig, (ax_rig, ax) = plt.subplots(1, 2, figsize=(11, 4.5),
-                                             gridspec_kw={"width_ratios": [1, 2.4]})
-            x, y = rig(result, rig_key)
-            reach = 1.15 * max(np.max(np.hypot(x, y)), 1e-9)
-            ax_rig.set_xlim(-reach, reach)
-            ax_rig.set_ylim(-reach, 0.25 * reach)
-            ax_rig.set_aspect("equal")
-            ax_rig.axis("off")
-            ax_rig.plot([-0.25 * reach, 0.25 * reach], [0, 0], color="#444444", lw=3)
-            rod, = ax_rig.plot([], [], color="#444444", lw=2)
-            bob, = ax_rig.plot([], [], "o", color=COLORS[0], ms=16)
-            trail, = ax_rig.plot([], [], color=COLORS[0], alpha=0.3, lw=1)
-        else:
-            fig, ax = plt.subplots(figsize=(9, 4.5))
-        lines = _plot_series(ax, result, keys, upto=1)
-        ax.set_xlim(t[0], t[-1])
-        lo = min(np.min(result.series[k].values[:end]) for k in keys)
-        hi = max(np.max(result.series[k].values[:end]) for k in keys)
-        pad = 0.08 * (hi - lo or 1.0)
-        ax.set_ylim(lo - pad, hi + pad)
-        ax.legend(loc="upper right")
-        dots = {k: ax.plot([], [], "o", color=lines[k].get_color(), ms=5)[0] for k in keys}
-        clock = ax.text(0.02, 0.92, "", transform=ax.transAxes)
-        fig.suptitle(title or model.title)
-        _watermark(fig, result)
-        fig.tight_layout()
-
-        def frame(j):
-            i = idx[j] + 1
-            for k in keys:
-                v = result.series[k].values
-                lines[k].set_data(t[:i], v[:i])
-                dots[k].set_data([t[i - 1]], [v[i - 1]])
-            clock.set_text(f"t = {t[i - 1]:5.2f} s")
-            if rig is not None:
-                rod.set_data([0, x[i - 1]], [0, y[i - 1]])
-                bob.set_data([x[i - 1]], [y[i - 1]])
-                start = max(0, i - int(0.6 * fps * speed * len(t) / t[-1] / fps))
-                trail.set_data(x[start:i], y[start:i])
-            return []
-
-        anim = FuncAnimation(fig, frame, frames=n_frames, blit=False)
-        writer = PillowWriter(fps=fps) if out.suffix == ".gif" else FFMpegWriter(fps=fps, bitrate=2400)
-        anim.save(out, writer=writer, dpi=dpi)
-        plt.close(fig)
-    _write_stamp(out, result.stamp() | {"kind": "animation", "series": list(keys),
-                                        "speed": speed, "fps": fps, "t_max": t_max})
     return out
 
 

@@ -242,7 +242,7 @@ def test_bad_sims_are_named(change, problem):
 def test_sim_runs_to_a_gif_of_the_system(tmp_path):
     runner, _ = _runner(tmp_path, [])
     run_dir, manifest = runner.ask("spring", plan=SIM_PLAN, to="gif")
-    assert "**Simulated:** 4/4 checks passed" in (run_dir / "answer.md").read_text()
+    assert "**Simulated:** 5/5 checks passed" in (run_dir / "answer.md").read_text()
     stamp = json.loads((run_dir / "anim.json").read_text())
     assert stamp["kind"] == "scene animation" and stamp["verified"] is True
     lesson = json.loads((run_dir / "lesson.json").read_text())
@@ -268,3 +268,51 @@ def test_log_figure_plots_magnitudes(tmp_path):
     runner, _ = _runner(tmp_path, [])
     run_dir, _ = runner.ask("spring", plan=plan, to="plot")
     assert (run_dir / "figure.png").exists()
+
+
+def test_huge_powers_parse_without_evaluating():
+    import time
+
+    from phy.sim import parse
+
+    start = time.time()
+    parse("9**9**9", set())
+    assert time.time() - start < 1.0
+
+
+def test_a_quantity_that_cannot_be_measured_blocks_the_render():
+    from phy.sim import run
+
+    short = {**SPRING, "t_end": 1.0,
+             "checks": {"invariants": SPRING["checks"]["invariants"]}}  # under one period
+    result = run(short)
+    failed = [c.name for c in result.checks if not c.passed]
+    assert failed == ["every quantity is a finite number"]
+
+
+DOUBLE_PENDULUM = {
+    "title": "Double pendulum",
+    "params": {"g": {"value": 9.81, "unit": "m/s^2", "description": "gravity"}},
+    "state": {"a": {"initial": 2.0, "label": "upper angle", "unit": "rad"}, "b": 2.5,
+              "p": 0, "q": 0},
+    "equations": {
+        "a": "p", "b": "q",
+        "p": "(-g*(3*sin(a) + sin(a - 2*b)) - 2*sin(a - b)*(q**2 + p**2*cos(a - b)))"
+             " / (3 - cos(2*a - 2*b))",
+        "q": "(2*sin(a - b)*(2*p**2 + 2*g*cos(a) + q**2*cos(a - b))) / (3 - cos(2*a - 2*b))"},
+    "derived": {"E": {"expr": "p**2 + q**2/2 + p*q*cos(a - b) - 2*g*cos(a) - g*cos(b)",
+                      "label": "energy", "unit": "J/kg"}},
+    "quantities": {},
+    "checks": {"invariants": [{"name": "energy is conserved", "expr": "E", "rtol": 1e-6}]},
+    "t_end": 30,
+}
+
+
+def test_chaos_passes_when_convergence_is_limited_to_early_times():
+    from phy.sim import run
+
+    assert not run(DOUBLE_PENDULUM).verified  # trajectories separate: unlimited check fails
+    limited = {**DOUBLE_PENDULUM, "checks": {**DOUBLE_PENDULUM["checks"], "converge_until": 5}}
+    result = run(limited)
+    assert result.verified, [c for c in result.checks if not c.passed]
+    assert result.series["a"].label == "upper angle" and result.series["a"].unit == "rad"

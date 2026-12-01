@@ -114,7 +114,9 @@ def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height
                                            color=MUTED)
                                 for k in np.arange(lo, hi + 0.5, y_step)})
     x_label = Text("time (s)", font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
+    # Left-aligned at the axis, so a long name runs into the plot, not off the frame.
     y_lab = Text(y_label, font_size=20, color=MUTED).next_to(axes.y_axis, UP, buff=0.15)
+    y_lab.align_to(axes.y_axis, LEFT)
     return VGroup(axes, x_label, y_lab)
 
 
@@ -150,6 +152,15 @@ def plain(label: str) -> str:
     for tex, char in _GREEK.items():
         label = label.replace(tex, char)
     return label.replace("$", "")
+
+
+def _y_label(meta: dict, keys: list[str]) -> str:
+    """What a plot's y axis shows: the series name for one series, with its unit."""
+    units = sorted({meta["series"][k]["unit"] for k in keys} - {""})
+    if len(keys) == 1:
+        label = plain(meta["series"][keys[0]]["label"])
+        return f"{label} ({units[0]})" if units else label
+    return ", ".join(units) or "value"
 
 
 def _legend(labels: list[tuple[str, str]]) -> VGroup:
@@ -205,7 +216,7 @@ def plot(scene: Scene, cap: Captions, beat: dict, data, meta):
     t_max = float(beat.get("t_max", data["t"][-1]))
     t, *ys = _downsample(data["t"], *[data[k] for k in keys], upto=t_max)
     log = bool(beat.get("log"))
-    unit = ", ".join(sorted({meta["series"][k]["unit"] for k in keys} - {""})) or "value"
+    unit = _y_label(meta, keys)
     if log:
         signed = any(float(np.min(y)) < 0 for y in ys)
         top = max(float(np.max(np.abs(y))) for y in ys)
@@ -236,8 +247,10 @@ def plot(scene: Scene, cap: Captions, beat: dict, data, meta):
         if k in mirror:
             curves.append(_curve(axes, t, -y, style))
         labels.append((meta["series"][k]["label"], style["color"]))
-    legend = _legend(labels).to_corner(UP + RIGHT, buff=0.4)
-    scene.play(FadeIn(legend), run_time=0.4)
+    # One series is already named on the y axis; a legend would only repeat it.
+    legend = _legend(labels).to_corner(UP + RIGHT, buff=0.4) if len(labels) > 1 else VGroup()
+    if len(labels) > 1:
+        scene.play(FadeIn(legend), run_time=0.4)
     scene.play(*[Create(c) for c in curves], run_time=beat.get("duration", 6.0), rate_func=linear)
 
     marks = VGroup()
@@ -317,7 +330,8 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
 
     look = meta["scene"]
     t_all = data["t"]
-    t_max = float(beat.get("t_max") or min(float(t_all[-1]), 10.0))
+    # Never play past the end of the simulation (the picture would just freeze).
+    t_max = min(float(beat.get("t_max") or 10.0), float(t_all[-1]))
     speed = float(beat.get("speed", 1.0))
     run_time = float(beat.get("duration") or frame_times(t_all, t_max, speed, 1)[-1] / speed)
     x0, x1, y0, y1 = look["view"]
@@ -360,7 +374,9 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
                         parts.insert(0, VMobject(stroke_color=c, stroke_width=3,
                                                  stroke_opacity=0.45).set_points_as_corners(pts))
                 if tag is not None:
-                    parts.append(tag.copy().next_to(p, UP + RIGHT, buff=0.08))
+                    # Alternate sides, so bodies that start together keep readable labels.
+                    side = UP + RIGHT if i % 2 == 0 else DOWN + RIGHT
+                    parts.append(tag.copy().next_to(p, side, buff=0.08))
                 return VGroup(*parts)
         elif kind == "rod":
             def draw():

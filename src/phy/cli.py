@@ -4,7 +4,7 @@
     phy describe damped_pendulum
     phy check damped_pendulum -p zeta=0.2
     phy plot damped_pendulum -s theta,theta_small,envelope
-    phy animate damped_pendulum -s theta,theta_small -o out/swing.gif
+    phy animate damped_pendulum --t-max 8 -o out/swing.gif   # the system itself moving
     phy quick "exp(-a*t)*cos(3*t)" --var t --range 0 10 -p a=0.3
     phy quick "\\frac{\\sin x}{x}" --range -20 20
     phy quick "exp(-a*t)*cos(3*t)" --var t --sweep a 0 1 -o out/sweep.gif
@@ -87,16 +87,25 @@ def cmd_plot(args) -> int:
 
 
 def cmd_animate(args) -> int:
-    from phy.render import Unverified, animate
+    """The system moving (the model's scene), drawn from the checked simulation."""
+    from phy import scene
+    from phy.checks import report
+    from phy.models import REGISTRY
 
     result = _run(args)
-    out = Path(args.out or OUT / args.model / "animation.mp4")
-    try:
-        animate(result, _series(args, result), out, speed=args.speed, fps=args.fps,
-                title=args.title, force=args.force)
-    except Unverified as exc:
-        print(exc, file=sys.stderr)
+    look = getattr(REGISTRY[args.model], "scene", None)
+    if look is None:
+        raise SystemExit(f"{args.model} has no scene to animate; try `phy plot`")
+    if not result.verified and not args.force:
+        print(f"{args.model}: checks failed, refusing to animate (--force draws it marked "
+              f"UNVERIFIED)\n{report(result.checks)}", file=sys.stderr)
         return 1
+    meta, arrays = scene.evaluate(look, {"t": result.t} | {k: s.values for k, s in
+                                  result.series.items()} | result.params, len(result.t))
+    out = Path(args.out or OUT / args.model / "system.gif")
+    scene.animate(meta, arrays, result.t, out, t_max=args.t_max, speed=args.speed,
+                  fps=args.fps, title=args.title, verified=result.verified,
+                  stamp=result.stamp())
     print(out)
     return 0
 
@@ -132,9 +141,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     model_cmd("check", cmd_check, "run a model's physics checks and print its quantities")
     for name, func, help_ in (("plot", cmd_plot, "static figure (checked)"),
-                              ("animate", cmd_animate, "GIF or MP4 (checked)")):
+                              ("animate", cmd_animate, "the system moving, GIF or MP4 (checked)")):
         p = model_cmd(name, func, help_)
-        p.add_argument("-s", "--series", help="comma-separated series to draw")
+        if name == "plot":
+            p.add_argument("-s", "--series", help="comma-separated series to draw")
         p.add_argument("-o", "--out")
         p.add_argument("--title")
         p.add_argument("--force", action="store_true",
@@ -144,7 +154,9 @@ def build_parser() -> argparse.ArgumentParser:
                            help="text box line; {quantity:.3f} is filled from the model")
         else:
             p.add_argument("--speed", type=float, default=1.0, help="simulated s per video s")
-            p.add_argument("--fps", type=int, default=30)
+            p.add_argument("--fps", type=int, default=15)
+            p.add_argument("--t-max", type=float, default=None,
+                           help="simulated seconds to show (default: the whole run)")
 
     q = sub.add_parser("quick", help="plot an expression as written (no physics checks)")
     q.add_argument("expression", help="Python syntax or LaTeX")

@@ -67,13 +67,19 @@ def parse(text: Any, names: set[str]) -> sp.Expr:
     local = {n: sp.Symbol(n) for n in names} | {k: v for k, v in FUNCTIONS.items()
                                                if k not in names}
     try:
-        return parse_expr(text.replace("^", "**"), local_dict=local)
+        # evaluate=False: SymPy would otherwise compute e.g. 9**9**9 exactly and hang.
+        return parse_expr(text.replace("^", "**"), local_dict=local, evaluate=False)
     except Exception as exc:  # SymPy raises many kinds
         raise SpecError(f"{text!r}: does not parse ({exc})") from None
 
 
 def _entry(value: Any, key: str = "expr") -> dict:
     return value if isinstance(value, dict) else {key: value}
+
+
+def _initial(value: Any) -> Any:
+    """A state entry is its initial value, or {"initial": ..., "label": ..., "unit": ...}."""
+    return value.get("initial") if isinstance(value, dict) else value
 
 
 @dataclass
@@ -87,6 +93,7 @@ class SimSpec:
     invariants: list[dict]
     expect: list[dict]
     t_end: float
+    converge_until: float | None = None
     raw: dict = field(repr=False, default_factory=dict)
 
     @classmethod
@@ -109,12 +116,16 @@ class SimSpec:
             invariants=list(checks.get("invariants") or []),
             expect=list(checks.get("expect") or []),
             t_end=float(spec.get("t_end", 20.0)),
+            converge_until=(float(checks["converge_until"])
+                            if checks.get("converge_until") is not None else None),
             raw=spec,
         )
 
     def describe(self) -> dict[str, Any]:
         """The same shape as a phy model's ``describe()``, for planners and validators."""
-        series = {k: {"label": k, "unit": ""} for k in self.state}
+        series = {k: {"label": _entry(v, "initial").get("label", k),
+                      "unit": _entry(v, "initial").get("unit", "")}
+                  for k, v in self.state.items()}
         series |= {k: {"label": d.get("label", k), "unit": d.get("unit", "")}
                    for k, d in self.derived.items()}
         return {
@@ -164,7 +175,7 @@ def check_spec(spec: Any) -> list[str]:
             errors.append(f"{where}: {exc}")
 
     for name, init in state.items():
-        need(f"sim.state.{name}", init, p_names)
+        need(f"sim.state.{name}", _initial(init), p_names)
     for name, rhs in equations.items():
         need(f"sim.equations.{name}", rhs, series_names - set(derived))
     for name, entry in derived.items():
@@ -186,6 +197,9 @@ def check_spec(spec: Any) -> list[str]:
     if not (checks.get("expect") or checks.get("invariants")):
         errors.append("sim.checks needs at least one invariant or expect check "
                       "(compare a measured quantity with theory)")
+    until = checks.get("converge_until")
+    if until is not None and (not isinstance(until, (int, float)) or until <= 0):
+        errors.append("sim.checks.converge_until must be a positive time")
     t_end = spec.get("t_end", 20.0)
     if not isinstance(t_end, (int, float)) or not 0 < float(t_end) <= MAX_T_END:
         errors.append(f"sim.t_end must be a number in (0, {MAX_T_END:.0f}]")
@@ -282,7 +296,7 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
     order = names + list(params) + ["t"]
     rhs = [_lambda(parse(spec.equations[n], set(order)), order) for n in names]
     pvals = [params[k] for k in params]
-    y0 = [_scalar(spec.state[n], params) for n in names]
+    y0 = [_scalar(_initial(spec.state[n]), params) for n in names]
 
     def f(t, y):
         args = list(y) + pvals + [t]
@@ -310,20 +324,28 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
         return SimResult(spec, params, t, empty, {}, checks)
 
     env: dict[str, Any] = {"t": t} | params | dict(zip(spec.state, fine.y))
-    series = {k: Series(fine.y[i], k) for i, k in enumerate(spec.state)}
+    info = spec.describe()["series"]
+    series = {k: Series(fine.y[i], info[k]["label"], info[k]["unit"])
+              for i, k in enumerate(spec.state)}
     for name, d in spec.derived.items():
         env[name] = _evaluate(d["expr"], env, n)
         series[name] = Series(env[name], d.get("label", name), d.get("unit", ""))
 
+    # Chaotic motion separates from any perturbation, so a spec may limit this
+    # comparison to the time before nearby trajectories diverge.
+    until = min(spec.converge_until or spec.t_end, spec.t_end)
+    upto = t <= until + 1e-12
+    name = "tighter solver tolerance does not change the motion" + (
+        f" (to t = {until:g})" if until < spec.t_end else "")
     coarse = _integrate(spec, params, t, rtol=1e-7)
     if coarse.success and coarse.y.shape == fine.y.shape:
-        scale = np.maximum(np.max(np.abs(fine.y), axis=1, keepdims=True), 1e-12)
-        change = float(np.max(np.abs(coarse.y - fine.y) / scale))
-        checks.append(Check("tighter solver tolerance does not change the motion",
-                            change <= 1e-4, f"max relative change {change:.2e} (allowed 1e-4)"))
+        a, b = coarse.y[:, upto], fine.y[:, upto]
+        scale = np.maximum(np.max(np.abs(b), axis=1, keepdims=True), 1e-12)
+        change = float(np.max(np.abs(a - b) / scale))
+        checks.append(Check(name, change <= 1e-4,
+                            f"max relative change {change:.2e} (allowed 1e-4)"))
     else:
-        checks.append(Check("tighter solver tolerance does not change the motion", False,
-                            coarse.message))
+        checks.append(Check(name, False, coarse.message))
 
     quantities: dict[str, Quantity] = {}
     for name, q in spec.quantities.items():
@@ -333,6 +355,10 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
             value = _scalar(q["expr"], params)
         quantities[name] = Quantity(value, q.get("unit", ""), q.get("description", name))
 
+    bad = sorted(k for k, q in quantities.items() if not np.isfinite(q.value))
+    checks.append(Check("every quantity is a finite number", not bad,
+                        f"not finite: {bad} (e.g. a period from a run with under two cycles)"
+                        if bad else f"{len(quantities)} quantities"))
     for inv in spec.invariants:
         values = _evaluate(inv["expr"], env, n)
         checks.append(conserved(inv.get("name") or f"{inv['expr']} is conserved", values,

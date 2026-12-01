@@ -4,7 +4,7 @@ A plan answers one question at five levels, cheapest first::
 
     text       answer: a few sentences, the key equation, a table of numbers
     plot       figure: model series against time (or an expression, unchecked)
-    gif        gif:    the same, animated, with the system moving beside it
+    gif        gif:    the system itself moving (its scene)
     video      video:  one or two Manim beats, one idea
     explainer  beats:  up to MAX_BEATS Manim beats with captions
 
@@ -49,7 +49,9 @@ A. "model": a phy model from AVAILABLE MODELS, when one fits. It is fully checke
 B. "sim": when no model fits but something moves, write a simulation spec. Python solves it and checks it:
    {{"title": "...",
      "params": {{"m": {{"value": 1.0, "unit": "kg", "description": "mass"}}, ...}},
-     "state": {{"x": "x0", "v": 0}},                  initial values: numbers or expressions of params
+     "state": {{"x": {{"initial": "x0", "label": "position", "unit": "m"}}, "v": 0}},
+                                                    initial values (numbers or expressions of params),
+                                                    optionally with a label and unit for plots
      "equations": {{"x": "v", "v": "-k/m*x - c/m*v"}}, d/dt of EVERY state variable
      "derived": {{"E": {{"expr": "m*v**2/2 + k*x**2/2", "label": "energy", "unit": "J"}}}},
      "quantities": {{"T_sim": {{"expr": "x", "reduce": "period", "unit": "s", "description": "measured period"}},
@@ -59,6 +61,10 @@ B. "sim": when no model fits but something moves, write a simulation spec. Pytho
      "t_end": 20}}
    - Use the standard textbook model of the mechanism (e.g. Hill's equations with magnetic tension for the
      MRI, Newton plus Lorentz force for a charge in a field), in units where the numbers are order 1.
+   - Units are real units (m, s, J, rad, 1/s) or "" for scaled, dimensionless units. Never a stand-in
+     letter like "L" or "T": a plot axis shows the unit.
+   - For chaotic systems add "converge_until": <time> to checks: solver accuracy is compared only up
+     to then, before nearby trajectories separate.
    - reduce is one of max, min, final, initial, mean, growth (exponential rate of |expr| over the second
      half of the run), period. A quantity without reduce is an expression of params only (theory).
    - Include at least one expect check that compares something MEASURED from the run with theory, and an

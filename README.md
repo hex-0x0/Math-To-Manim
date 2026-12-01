@@ -94,7 +94,11 @@ characters before SymPy parses it, solves the equations with SciPy (DOP853),
 and runs the checks:
 
 - the solver reaches the end with finite values;
-- a looser tolerance gives the same motion (to 1e-4);
+- a looser tolerance gives the same motion (to 1e-4). For chaotic systems,
+  where any two runs eventually separate, `checks.converge_until` limits this to
+  the early motion;
+- every measured quantity is a finite number (a "period" from a run too short
+  to oscillate twice blocks the render instead of printing "nan");
 - declared invariants, such as energy, stay constant;
 - measured quantities match theory, e.g. the growth rate fitted from the run
   equals the dispersion relation's 0.75 Ω. The spec must include at least one
@@ -243,7 +247,7 @@ and matplotlib renderers you can use on their own. Output goes to `./out/`:
 phy list                                                  # available models
 phy check damped_pendulum -p zeta=0.2                     # run every check, print quantities
 phy plot damped_pendulum -s theta,theta_small,envelope    # static figure (refuses if checks fail)
-phy animate damped_pendulum -s theta -o swing.gif         # GIF or MP4 with the pendulum beside its trace
+phy animate damped_pendulum --t-max 8 -o swing.gif       # the pendulum swinging, GIF or MP4
 phy quick "exp(-a*t)*cos(3*t)" --var t -p a=0.3           # plot an expression as written, no checks
 phy quick '\frac{\sin x}{x}' --range -20 20               # LaTeX input works too
 ```

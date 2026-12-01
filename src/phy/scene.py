@@ -153,6 +153,8 @@ def _auto_view(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
             if item["type"] != "text":
                 xs.append(x)
                 ys.append(y)
+    if not xs:
+        return [-1.0, 1.0, -1.0, 1.0]
     x0, x1 = float(np.min(xs)), float(np.max(xs))
     y0, y1 = float(np.min(ys)), float(np.max(ys))
     span = max(x1 - x0, y1 - y0, 1e-9)
@@ -252,7 +254,9 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
                 trail, dot, label = parts
                 p = P(i, "at", when)
                 dot.set_data([p[0]], [p[1]])
-                label.set_position((p[0] + 0.02 * span, p[1] + 0.02 * span))
+                side = 1 if i % 2 == 0 else -1  # alternate, so coincident labels don't overlap
+                label.set_position((p[0] + 0.02 * span, p[1] + side * 0.03 * span))
+                label.set_va("bottom" if side > 0 else "top")
                 if item["trail"] > 0:
                     mask = (t >= when - item["trail"]) & (t <= when)
                     trail.set_data(arrays[f"{i}.at_x"][mask], arrays[f"{i}.at_y"][mask])
