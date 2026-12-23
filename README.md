@@ -194,7 +194,7 @@ draw every frame from the same solved arrays.
 |---|---|
 | `--to LEVEL` | `ask`: highest level to make now (default `text`, then the prompt). `more`: level to reach (default the next one). `change`: default the level the original reached |
 | `-q l\|m\|h\|p\|k` | Manim quality for video and explainer: 480p15 (default), 720p30, 1080p60, 1440p60, 4K |
-| `--model ID` | Model for the planning call (default `claude-sonnet-5-5`; `claude-opus-5-5` for harder questions) |
+| `--model ID` | Model for the planning call (default `claude-sonnet-5-6`; `claude-opus-5-5` for harder questions) |
 | `--plan-file plan.json` | Skip the model and use your own plan; see [`examples/plans/damped_pendulum.json`](examples/plans/damped_pendulum.json) |
 
 `more` takes a run id, a path or `last` (the default); `change` takes the same
@@ -277,7 +277,7 @@ Settings come from the environment or a local `.env`.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `M2M_MODEL` | `claude-sonnet-5-5` | Model for every call |
+| `M2M_MODEL` | `claude-sonnet-5-6` | Model for every call |
 | `M2M_MODEL_FALLBACKS` | `claude-opus-5-5` | Models tried in order if the main one fails (`''` disables) |
 | `M2M_TIMEOUT` | `900` | Seconds per model call (film mode) |
 | `M2M_RENDER_TIMEOUT` | `1800` | Seconds per render |
