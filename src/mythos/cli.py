@@ -193,7 +193,7 @@ def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
         offer = [f"Enter = {nxt}"] if nxt else []
         offer += [lv for lv in LEVELS[LEVELS.index(nxt) + 1:]] if nxt else []
         offer += [f"{example}=<value>", f"{example}=<a>,<b> to compare"] if example else []
-        print(f"\n[{' | '.join([*offer, 'describe a change', 'q'])}]", file=sys.stderr)
+        print(f"\n[{' | '.join([*offer, 'describe a change', 'ask a question?', 'q'])}]", file=sys.stderr)
         try:
             reply = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -205,8 +205,13 @@ def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
             if not reply or reply in LEVELS:
                 before = _existing(manifest)
                 manifest = runner.more(run_dir, to=reply or None, quality=quality)
+            elif reply.endswith("?") and " " in reply:
+                print("\n" + runner.follow(run_dir, reply))
+                manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+                continue
             elif "=" not in reply and " " not in reply:
-                print(f"{reply!r}? Type a level, name=value, a change in a few words, or q.",
+                print(f"{reply!r}? Type a level, name=value, a change in a few words, "
+                      "a question ending in ?, or q.",
                       file=sys.stderr)
                 continue
             else:
@@ -272,6 +277,17 @@ def _cmd_change(args: argparse.Namespace) -> int:
         raise SystemExit(f"error: {exc}") from None
     if changed:
         _show(*changed, {})
+    return 0
+
+
+def _cmd_follow(args: argparse.Namespace) -> int:
+    from mythos.lesson.runner import AskRunner
+
+    runner = AskRunner(command=args.command, model=args.model, timeout=args.timeout)
+    try:
+        print(runner.follow(_ask_run_dir(args.run), " ".join(args.question)))
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"error: {exc}") from None
     return 0
 
 
@@ -402,6 +418,15 @@ def build_parser() -> argparse.ArgumentParser:
     change.add_argument("--command", default=DEFAULT_COMMAND)
     change.add_argument("--timeout", type=float, default=600.0)
     change.set_defaults(func=_cmd_change)
+
+    follow = sub.add_parser(
+        "follow", help="Ask a follow-up question about a run (text, one model call)")
+    follow.add_argument("question", nargs="+", help='e.g. "what if it is twice as heavy?"')
+    follow.add_argument("--run", default=None, help="run id, path or 'last' (default)")
+    follow.add_argument("--model", default=DEFAULT_MODEL)
+    follow.add_argument("--command", default=DEFAULT_COMMAND)
+    follow.add_argument("--timeout", type=float, default=600.0)
+    follow.set_defaults(func=_cmd_follow)
 
     resume = sub.add_parser(
         "resume", help="Continue an earlier math-profile run from its saved files")

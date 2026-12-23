@@ -445,7 +445,8 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
     """The scene's items as mobjects that follow ``clock``, fitted into one area."""
     from manim import Circle
 
-    from phy.scene import TYPES, drawn_vectors, sample, spring_points, trail
+    from phy.scene import (TYPES, drawn_lines, drawn_vectors, label_moments, place_labels, sample,
+                           spring_points, trail)
 
     t_all = data["t"]
     arrays = {k.removeprefix("scene."): v for k, v in data.items() if k.startswith("scene.")}
@@ -458,6 +459,31 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
         """Scene coordinates, one point or many, to places on the screen."""
         xy = (np.asarray(xy, dtype=float) - centre) * scale
         return origin + np.concatenate([xy, np.zeros((*xy.shape[:-1], 1))], axis=-1)
+
+    # Labels: their shapes, and where each goes so that they do not cover one another.
+    moments = label_moments(t_all)
+    tags, dots, others = {}, {}, []
+    for i, item in enumerate(look["items"]):
+        if item["type"] not in ("particle", "text"):
+            continue
+        path = m(np.stack([np.interp(moments, t_all, arrays[f"{i}.at_{axis}"]) for axis in "xy"],
+                          axis=-1))[:, :2]
+        if item["type"] == "text":
+            size = np.ptp(_write(str(arrays[f"{i}.text"][0]), letters, 0.0), axis=0)[:2]
+            others.append((path + [size[0] / 2, 0], size))
+            continue
+        dots[i] = 0.05 + 0.011 * item["size"]
+        others.append((path, np.full(2, 2 * dots[i])))
+        if item.get("label"):
+            tag = _write(item["label"], letters - 2, 0.0)
+            tags[i] = tag - (tag.min(axis=0) + tag.max(axis=0)) / 2, path
+    if tags:
+        found = place_labels(np.array([path for _, path in tags.values()]),
+                             np.array([np.ptp(tag, axis=0)[:2] for tag, _ in tags.values()]),
+                             np.array([0.7 * dots[i] + 0.03 for i in tags]), others,
+                             [origin[0] - width / 2, origin[0] + width / 2,
+                              origin[1] - height / 2, origin[1] + height / 2])
+        tags = {i: (tag, offsets) for (i, (tag, _)), offsets in zip(tags.items(), found)}
 
     def make(i, item) -> list:
         kind, c = item["type"], _ON_DARK.get(item["color"], item["color"])
@@ -480,7 +506,7 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
         if kind == "heatmap":
             return [_heatmap(item, arrays[f"{i}.value"], t_all, clock, m, scale)]
         if kind == "particle":
-            dot = Circle(radius=0.05 + 0.011 * item["size"]).points
+            dot = Circle(radius=dots[i]).points
 
             def path():
                 past = m(np.stack(trail(item, arrays, i, t_all, clock.get_value()), axis=-1))
@@ -489,12 +515,15 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
             parts = [filled(lambda: dot + m(P("at")))]
             if item["trail"] > 0:
                 parts.insert(0, line(path, 3, stroke_opacity=0.45))
-            if item.get("label"):
-                # Alternate sides, so bodies that start together keep readable labels.
-                tag = _write(item["label"], letters - 2, 0.0)
-                low, high = tag[:, 1].min(), tag[:, 1].max()
-                aside = np.array([0.08, 0.08 - low if i % 2 == 0 else -0.08 - high, 0.0])
-                parts.append(filled(lambda: tag + aside + m(P("at")), outline=True))
+            if i in tags:
+                tag, offsets = tags[i]
+                moving = moving or bool((offsets != offsets[0]).any())
+
+                def aside():
+                    return np.array([*(np.interp(clock.get_value(), moments, line)
+                                       for line in offsets.T), 0.0])
+
+                parts.append(filled(lambda: tag + aside() + m(P("at")), outline=True))
             return parts
         if kind in ("rod", "spring"):
             if kind == "rod":
@@ -512,6 +541,16 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
                 return _arrows(m(tails.T), np.c_[v.T, np.zeros(v.shape[1])] * scale, 0.013, 0.13)
 
             return [filled(grid, fill_opacity=0.75)]
+        if kind == "lines":
+            moving = len(arrays[f"{i}.moments"]) > 1
+
+            def heads():
+                _, places, ways = drawn_lines(arrays, i, t_all, clock.get_value())
+                ways = 0.4 * ways / np.hypot(*ways.T)[:, None]
+                return _arrows(m(places), np.c_[ways, np.zeros(len(ways))], 0.01, 1.0)
+
+            return [line(lambda: _edges(m(drawn_lines(arrays, i, t_all,
+                                                      clock.get_value())[0])), 2, stroke_opacity=0.75), filled(heads)]
         if kind in ("circle", "disk"):
             ring = _dashes() if item.get("dashed") else Circle(radius=1).points
             turns = np.arange(6) * np.pi / 3
@@ -582,7 +621,9 @@ def _live_plot(keys: list[str], data, meta, clock: ValueTracker, t_max: float, m
     mobs = [group]
     if len(keys) > 1:
         names = _legend([(meta["series"][k]["label"], COLORS[n]) for n, k in enumerate(keys)])
-        mobs.append(names.next_to(axes, UP, buff=0.15).align_to(axes, RIGHT))
+        fits = names.width + group[2].width + 0.3 < width  # beside the y label, or above it
+        mobs.append(names.next_to(axes if fits else group[2], UP, buff=0.15)
+                    .align_to(axes, RIGHT))
 
     def follow(y, color):
         points = np.array([axes.c2p(a, b) for a, b in zip(t, y)])

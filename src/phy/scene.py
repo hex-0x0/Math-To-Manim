@@ -1,7 +1,7 @@
 """What the physical system looks like while it moves.
 
 A scene is a list of drawing items (particles, rods, springs, arrows, circles,
-turning disks, anchors, curves, heatmaps, grids of vectors and live text) whose positions are expressions of the
+turning disks, anchors, curves, heatmaps, grids of vectors, field lines and live text) whose positions are expressions of the
 simulated series, the parameters and ``t``. :func:`evaluate` turns a scene and
 a result into plain arrays. :func:`animate` draws them with matplotlib (GIF or
 MP4), and the Manim ``sim`` beat draws the same arrays, so every frame of both
@@ -34,6 +34,7 @@ TYPES = {
     "floor": (),
     "swarm": (),
     "vectors": (),
+    "lines": (),
 }
 #: Okabe-Ito, colour-blind safe; light variants for dark backgrounds are in the Manim beat.
 COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D55E00",
@@ -47,6 +48,11 @@ CURVE_POINTS = 200
 CAMERA = {"azimuth": 35.0, "elevation": 22.0, "turn": 0.0}
 #: Arrows in a grid of vectors: across its width by default, and in all at most.
 VECTOR_COUNT, MAX_VECTORS = 16, 900
+#: Field lines: at most this many, the steps each takes both ways from its start, how many
+#: steps cross the area, and the moments at which moving ones are traced.
+MAX_LINES, LINE_STEPS, STEPS_ACROSS, LINE_MOMENTS = 40, 150, 100, 400
+#: Moments at which the places of the labels are chosen.
+LABEL_MOMENTS = 240
 SIZES = {"s": 5, "m": 9, "l": 14}
 
 
@@ -135,6 +141,14 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
             _check_vectors(errors, where, item, names, solid)
             for axis, text in zip("xy", item.get("vector") or ()):
                 need(f"{where}.vector.{axis}", text, {"X", "Y"})
+        if kind == "lines":
+            _check_lines(errors, where, item, names, solid)
+            for axis, text in zip("xy", item.get("vector") or ()):
+                need(f"{where}.vector.{axis}", text, {"X", "Y"})
+            for key in ("from", "around"):
+                for point in _points(item.get(key)) or ():
+                    for text in point:
+                        need(f"{where}.{key}", text)
         for key in ("radius", "angle", "scale"):
             if key in item:
                 need(f"{where}.{key}", item[key], own_body)
@@ -158,24 +172,177 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
     return errors
 
 
-def _check_vectors(errors: list[str], where: str, item: dict, names: set[str],
-                   solid: bool) -> None:
+def _check_field(errors: list[str], where: str, item: dict, names: set[str],
+                 solid: bool) -> bool:
+    """Problems of vectors and lines alike; False if the area is missing."""
     if solid:
-        errors.append(f"{where}: a 3D scene cannot draw a grid of vectors")
+        errors.append(f"{where}: a 3D scene cannot draw {item['type']}")
     if not (isinstance(item.get("vector"), list) and len(item["vector"]) == 2):
         errors.append(f"{where}.vector must be [vx, vy], expressions of X and Y")
     if names & {"X", "Y"}:
         errors.append(f"{where}: X and Y are the points of the grid, so nothing in the "
                       "simulation may have those names")
+    area = _interval(item.get("x")) and _interval(item.get("y"))
+    if not area:
+        errors.append(f"{where}: {item['type']} need x: [lo, hi] and y: [lo, hi], the area they fill")
+    return area
+
+
+def _check_vectors(errors: list[str], where: str, item: dict, names: set[str],
+                   solid: bool) -> None:
     count = item.get("count", VECTOR_COUNT)
-    if not (_interval(item.get("x")) and _interval(item.get("y"))):
-        errors.append(f"{where}: vectors need x: [lo, hi] and y: [lo, hi], the area they fill")
-    elif not isinstance(count, int) or count < 3 \
+    if not _check_field(errors, where, item, names, solid):
+        return
+    if not isinstance(count, int) or count < 3 \
             or len(_vector_grid(item["x"], item["y"], count)[0]) > MAX_VECTORS:
         errors.append(f"{where}.count is the number of arrows across, from 3 up, with at most "
                       f"{MAX_VECTORS} in all")
     if "full" in item and not (isinstance(item["full"], (int, float)) and item["full"] > 0):
         errors.append(f"{where}.full must be a positive number")
+
+
+def _points(value: Any) -> list | None:
+    """``value`` if it is a list of [x, y] pairs."""
+    return value if (isinstance(value, list) and value
+                     and all(isinstance(p, list) and len(p) == 2 for p in value)) else None
+
+
+def _check_lines(errors: list[str], where: str, item: dict, names: set[str],
+                 solid: bool) -> None:
+    _check_field(errors, where, item, names, solid)
+    starts = [key for key in ("from", "around") if key in item]
+    if not starts:
+        errors.append(f'{where}: lines need "from" (points they pass through) or "around" '
+                      "(charges they leave), each a list of [x, y]")
+    for key in starts:
+        if not _points(item[key]):
+            errors.append(f"{where}.{key} must be a list of [x, y] points")
+            return
+    count = item.get("count", 12)
+    if not isinstance(count, int) or count < 1 \
+            or len(item.get("from", ())) + count * len(item.get("around", ())) > MAX_LINES:
+        errors.append(f"{where}.count is the number of lines around each charge, with at most "
+                      f"{MAX_LINES} lines in all")
+
+
+def _trace(field, starts: np.ndarray, x: list[float], y: list[float]) -> np.ndarray:
+    """Lines (moments, lines, points, 2) along ``field`` both ways from ``starts``.
+
+    Each stops, and repeats its last point, where it leaves the area, meets an infinite or
+    vanishing field, or turns back on itself (it has reached a charge).
+    """
+    step = float(np.hypot(x[1] - x[0], y[1] - y[0])) / STEPS_ACROSS
+    halves = []
+    for sign in (-1.0, 1.0):
+        def along(p):
+            v = field(p)
+            with np.errstate(all="ignore"):
+                return sign * v / np.linalg.norm(v, axis=-1, keepdims=True)
+
+        p, before = starts, None
+        alive = np.ones(p.shape[:-1], dtype=bool)
+        points = [p]
+        for _ in range(LINE_STEPS):
+            a = along(p)
+            b = along(p + step / 2 * a)
+            c = along(p + step / 2 * b)
+            d = along(p + step * c)
+            move = (a + 2 * b + 2 * c + d) / 6
+            alive &= np.isfinite(move).all(axis=-1) & (np.linalg.norm(move, axis=-1) > 0.5)
+            if before is not None:
+                alive &= (move * before).sum(axis=-1) > 0
+            alive &= ((p[..., 0] >= x[0]) & (p[..., 0] <= x[1])
+                      & (p[..., 1] >= y[0]) & (p[..., 1] <= y[1]))
+            before = np.where(alive[..., None], move, 0.0)
+            p = p + step * before
+            points.append(p)
+        halves.append(np.stack(points, axis=-2))
+    return np.concatenate([halves[0][..., :0:-1, :], halves[1]], axis=-2)
+
+
+def _field_lines(item: dict, env: dict[str, Any], n: int) -> tuple[np.ndarray, np.ndarray]:
+    """The lines of one item, and the samples at which they were traced."""
+    texts = [*item["vector"], *(v for key in ("from", "around") for p in item.get(key, ())
+                                for v in p)]
+    fn, used = compile_expr(texts, set(env) | {"X", "Y"})
+    still = not any(np.ndim(env[u]) for u in used if u not in ("X", "Y"))
+    picks = np.array([0]) if still else np.unique(
+        np.linspace(0, n - 1, min(n, LINE_MOMENTS)).astype(int))
+    known = {u: (np.asarray(env[u])[picks][:, None] if np.ndim(env[u]) else env[u])
+             for u in used if u not in ("X", "Y")}
+
+    def values(x, y):
+        at = known | {"X": x, "Y": y}
+        with np.errstate(all="ignore"):
+            return fn(*[at[u] for u in used])
+
+    def field(p):
+        v = values(p[..., 0], p[..., 1])[:2]
+        return np.stack([np.broadcast_to(np.asarray(part, float), p.shape[:-1]) for part in v],
+                        axis=-1)
+
+    zero = np.zeros((len(picks), 1))
+    places = [np.broadcast_to(np.asarray(v, float), zero.shape) for v in values(zero, zero)[2:]]
+    places = [np.stack(pair, axis=-1) for pair in zip(places[::2], places[1::2])]
+    given = len(item.get("from", ()))
+    starts = places[:given]
+    count = int(item.get("count", 12))
+    angles = 2 * np.pi * (np.arange(count) + 0.5) / count
+    radius = 0.02 * float(np.hypot(item["x"][1] - item["x"][0], item["y"][1] - item["y"][0]))
+    ring = radius * np.stack([np.cos(angles), np.sin(angles)], axis=-1)
+    starts += [centre + ring for centre in places[given:]]
+    return _trace(field, np.concatenate(starts, axis=1), item["x"], item["y"]), picks
+
+
+def drawn_lines(arrays: dict[str, np.ndarray], i: int, t: np.ndarray, when: float):
+    """Field lines at one time, and for each a place and direction for its arrowhead."""
+    moments = arrays[f"{i}.moments"]
+    # The nearest moment: a line may jump to another charge, so there is no in-between.
+    lines = arrays[f"{i}.lines"][int(np.argmin(np.abs(t[moments] - when)))]
+    steps = np.diff(lines, axis=1)
+    moved = np.abs(steps).sum(axis=-1) > 0
+    lines, steps, moved = (v[moved.any(axis=1)] for v in (lines, steps, moved))
+    done = np.cumsum(moved, axis=1)
+    middle = np.argmax(done >= (done[:, -1:] + 1) // 2, axis=1)
+    row = np.arange(len(lines))
+    return lines, lines[row, middle], steps[row, middle]
+
+
+def place_labels(anchors: np.ndarray, sizes: np.ndarray, gap: np.ndarray, others: list[tuple],
+                 frame: list[float]) -> np.ndarray:
+    """Where each label's centre goes, from its body, as (labels, moments, 2).
+
+    ``anchors`` are the bodies (labels, moments, 2), ``sizes`` the labels' widths and heights
+    and ``gap`` the distance each keeps. A label takes the corner of its body that covers
+    least of ``others`` (centres, size), of the labels before it and of the space outside
+    ``frame``, and changes corner only when that saves more than a moment of overlap.
+    """
+    out = np.zeros_like(anchors, dtype=float)
+    others = list(others)
+    lo, hi = np.array(frame[::2]), np.array(frame[1::2])
+    for k, (body, size) in enumerate(zip(anchors, sizes)):
+        corners = np.array([[1, 1], [1, -1], [-1, 1], [-1, -1], [0, 1], [0, -1]], dtype=float)
+        offsets = corners * (size / 2 + gap[k] * np.where(corners[:, :1] == 0, 1.4, 1.0))
+        places = offsets[:, None, :] + body[None]
+        cost = np.zeros(places.shape[:2]) + 0.01 * np.arange(len(corners))[:, None]
+        for centre, other in others:
+            shared = np.clip((size + other) / 2 - np.abs(places - centre), 0, np.minimum(size, other))
+            cost += shared.prod(axis=-1) / size.prod()
+        outside = np.maximum(lo - (places - size / 2), 0) + np.maximum(places + size / 2 - hi, 0)
+        cost += (outside / size).sum(axis=-1)
+        # Best sequence of corners, each change costing as much as a few covered moments.
+        total, came = cost[:, 0], []
+        for now in cost.T[1:]:
+            best = int(np.argmin(total))
+            stay = total <= total[best] + 4.0
+            came.append(np.where(stay, np.arange(len(corners)), best))
+            total = np.where(stay, total, total[best] + 4.0) + now
+        path = [int(np.argmin(total))]
+        for back in reversed(came):
+            path.append(int(back[path[-1]]))
+        out[k] = offsets[path[::-1]]
+        others.append((body + out[k], size))
+    return out
 
 
 def _vector_grid(x: list[float], y: list[float], count: int):
@@ -372,6 +539,10 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
             meta |= {"extent": [list(map(float, item["x"])), list(map(float, item["y"]))],
                      "count": count, "full": float(item.get("full") or np.percentile(
                          strength, 75) or strength.max() or 1.0)}
+        if kind == "lines":
+            lines, arrays[f"{i}.moments"] = _field_lines(item, env, n)
+            arrays[f"{i}.lines"] = lines.astype(np.float32)
+            meta["extent"] = [list(map(float, item["x"])), list(map(float, item["y"]))]
         if kind == "text":
             values = {k: np.broadcast_to(np.asarray(v, dtype=float), (n,)) for k, v in own.items()}
             fields = _fields(item["text"])
@@ -414,7 +585,7 @@ def bounds(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
         if item["type"] == "heatmap":
             xs.append(np.array(item["extent"][:2]))
             ys.append(np.array(item["extent"][2:]))
-        if item["type"] == "vectors":
+        if item["type"] in ("vectors", "lines"):
             xs.append(np.array(item["extent"][0]))
             ys.append(np.array(item["extent"][1]))
         if "camera" in item:  # an old trail swings round with the picture
@@ -476,6 +647,42 @@ def sample(values: np.ndarray, t: np.ndarray, when: float) -> np.ndarray:
     return values[k] * (1 - w) + values[k + 1] * w
 
 
+def label_moments(t: np.ndarray) -> np.ndarray:
+    return np.linspace(t[0], t[-1], LABEL_MOMENTS)
+
+
+def _label_places(ax, artists: list, arrays: dict[str, np.ndarray], t: np.ndarray,
+                  view: list[float]) -> dict[int, list[tuple]]:
+    """For each labelled particle, the x and y offsets of its label over time."""
+    ax.apply_aspect()
+    per_dot = np.abs(np.diff(ax.transData.inverted().transform([[0, 0], [1, 1]]), axis=0))[0]
+    per_point = per_dot * ax.figure.dpi / 72
+    moments = label_moments(t)
+
+    def path(i):
+        return np.stack([np.interp(moments, t, arrays[f"{i}.at_{axis}"]) for axis in "xy"], -1)
+
+    def size(text):
+        box = text.get_window_extent()
+        return np.array([box.width, box.height]) * per_dot
+
+    named, others = [], []
+    for i, item, parts in artists:
+        if item["type"] == "particle":
+            others.append((path(i), item["size"] * per_point))
+            if item["label"]:
+                named.append((i, size(parts[2]), 0.6 * item["size"] * per_point.max()))
+        if item["type"] == "text":
+            parts[0].set_text(str(arrays[f"{i}.text"][0]))
+            wide = size(parts[0])
+            others.append((path(i) + wide / 2, wide))
+    if not named:
+        return {}
+    found = place_labels(np.array([path(i) for i, *_ in named]), np.array([s for _, s, _ in named]),
+                         np.array([g for *_, g in named]), others, view)
+    return {i: [(moments, line) for line in offsets.T] for (i, *_), offsets in zip(named, found)}
+
+
 def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: list[float]):
     """Set up one system on ``ax``; returns the function that draws it at a time."""
     from matplotlib.patheffects import withStroke
@@ -495,7 +702,7 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
             path, = ax.plot([], [], color=c, alpha=0.35, lw=1.5)
             dot, = ax.plot([], [], "o", color=c, ms=item["size"], zorder=5)
             label = ax.text(0, 0, item["label"] or "", fontsize=10, color=c, zorder=6,
-                            path_effects=outline)
+                            ha="center", va="center", path_effects=outline)
             artists.append((i, item, (path, dot, label)))
         elif kind in ("rod", "spring"):
             line, = ax.plot([], [], color="#444444" if kind == "rod" else c,
@@ -529,10 +736,18 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
             arrows = ax.quiver(*tails, *v, color=c, angles="xy", scale_units="xy", scale=1,
                                alpha=0.7, width=0.0028, headwidth=4.5, minlength=0.5, zorder=1)
             artists.append((i, item, (arrows,)))
+        elif kind == "lines":
+            path, = ax.plot([], [], color=c, lw=1.1, alpha=0.8, zorder=1)
+            count = arrays[f"{i}.lines"].shape[1]
+            heads = ax.quiver(*np.zeros((4, count)), color=c, angles="uv", units="dots",
+                              scale_units="dots", scale=0.1, width=1.2, headwidth=7,
+                              headlength=8, headaxislength=7, zorder=1)
+            artists.append((i, item, (path, heads)))
         elif kind == "text":
             txt = ax.text(0, 0, "", fontsize=11, color=c, zorder=6, path_effects=outline)
             artists.append((i, item, (txt,)))
     span = max(x1 - x0, y1 - y0)
+    labels = _label_places(ax, artists, arrays, t, view)
     theta = np.linspace(0, 2 * np.pi, 120)
 
     def P(i, key, when):
@@ -546,9 +761,8 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
                 path, dot, label = parts
                 p = P(i, "at", when)
                 dot.set_data([p[0]], [p[1]])
-                side = 1 if i % 2 == 0 else -1  # alternate, so coincident labels don't overlap
-                label.set_position((p[0] + 0.02 * span, p[1] + side * 0.03 * span))
-                label.set_va("bottom" if side > 0 else "top")
+                if i in labels:
+                    label.set_position(p + [np.interp(when, *line) for line in labels[i]])
                 if item["trail"] > 0:
                     path.set_data(*trail(item, arrays, i, t, when))
             elif kind == "rod":
@@ -590,6 +804,15 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
                 tails, v = drawn_vectors(item, arrays, i, t, when)
                 parts[0].set_offsets(tails.T)
                 parts[0].set_UVC(*v)
+            elif kind == "lines":
+                lines, places, ways = drawn_lines(arrays, i, t, when)
+                gaps = np.full((len(lines), 1, 2), np.nan)
+                parts[0].set_data(*np.concatenate([lines, gaps], axis=1).reshape(-1, 2).T)
+                # A quiver keeps its number of arrows: those of missing lines get no length.
+                places, ways = (np.concatenate([v, np.zeros((parts[1].N - len(v), 2))])
+                                for v in (places, ways))
+                parts[1].set_offsets(places)
+                parts[1].set_UVC(*(ways / np.maximum(np.hypot(*ways.T), 1e-30)[:, None]).T)
             elif kind == "text":
                 p = P(i, "at", when)
                 k = int(np.clip(np.searchsorted(t, when), 0, len(t) - 1))

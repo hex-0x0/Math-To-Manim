@@ -20,6 +20,7 @@ Files in the run directory:
     video.mp4         level 4, video         (render-video.log)
     explainer.mp4     level 5, explainer     (render-explainer.log)
     lesson_scene.py   the fixed Manim template for levels 4 and 5
+    followups.md      follow-up questions and their answers, if any were asked
     manifest.json     timings, outputs and status
 
 Nothing is written past plan.json when a physics check fails.
@@ -50,6 +51,7 @@ OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
 SCENES = {"video": "Video", "explainer": "Explainer"}  # classes in SCENE_SOURCE
 MAX_COMPARED = 4  # systems side by side
 CHART_FILE = "chart.json"  # the figure's curves, for the chart beat
+FOLLOW_FILE = "followups.md"
 SOLVED_DIR = ".solved"  # slow solutions, shared by every run
 SCENE_FILE = "lesson_scene.py"
 SCENE_SOURCE = '''from pathlib import Path
@@ -213,6 +215,71 @@ class AskRunner:
         self._step(run_dir, manifest, "compare", started)
         return outputs
 
+    def follow(self, run_dir: Path, question: str) -> str:
+        """Answer a question about a saved run, in text. One model call.
+
+        The model may ask for more measurements or other parameter values. They are
+        computed here, and the checks must pass, before its text is filled in.
+        """
+        run_dir = Path(run_dir)
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        _, metas = model_catalog()
+        started = time.time()
+        result, *_ = self._solve(plan, metas)
+        before = _values(result)
+        listed = [f"{name} = {_number(q.value, q.unit)}: {q.description}"
+                  for name, q in (result.quantities if result else {}).items()]
+        listed += [f"{name} = {value:g} (parameter)"
+                   for name, value in (result.params if result else {}).items()]
+        earlier = manifest.setdefault("followups", [])
+        prompt = plan_mod.follow_prompt(question, plan, listed or ["nothing: it has no physics"],
+                                        plan_mod.fill(plan, before)["answer"]["text"], earlier)
+
+        def attempt(raw: str):
+            """The reply, its result and its problems."""
+            reply = extract_json_object(raw)
+            problems = plan_mod.check_follow(reply, plan, metas.get(plan.get("model") or ""))
+            if problems:
+                return reply, None, problems
+            if not (reply.get("params") or reply.get("quantities")):
+                return reply, result, []
+            try:
+                return reply, self._solve(plan_mod.followed(plan, reply), metas)[0], []
+            except PhysicsCheckFailed as exc:
+                return reply, None, exc.problems
+
+        self.log("answering (one model call)")
+        reply, found, problems = attempt(self._call(prompt))
+        if problems:
+            self.log("answer rejected, sending it back once: " + "; ".join(problems)[:300])
+            reply, found, problems = attempt(self._call(
+                f"{prompt}\nYOUR PREVIOUS REPLY:\n{json.dumps(reply)}\n\nIT WAS REJECTED FOR:\n- "
+                + "\n- ".join(problems) + "\nReturn a corrected reply (the whole JSON object)."))
+            if problems:
+                raise ValueError("answer rejected twice:\n- " + "\n- ".join(problems))
+        params = reply.get("params") or {}
+        values = _values(found) | ({f"was_{k}": v for k, v in before.items()} if params else {})
+        text = plan_mod.fill_text(reply["text"], values).strip()
+        parts = [f"## {question}", "", text, ""]
+        if reply.get("equation"):
+            parts += ["$$", str(reply["equation"]), "$$", ""]
+        if params:
+            pairs = " ".join(f"{k}={v:g}" for k, v in params.items())
+            parts += [f"Computed with `{pairs}`; every check passed. To see it move: "
+                      f"`m2m change {pairs}`", ""]
+        if reply.get("next"):
+            verb = "change " if reply["next"]["do"] == "change" else ""
+            asked = reply["next"]["text"].replace('"', "'")
+            parts += [f'This run cannot show that. Try: `m2m {verb}"{asked}"`', ""]
+        shown = "\n".join(parts)
+        with (run_dir / FOLLOW_FILE).open("a", encoding="utf-8") as out:
+            out.write(shown + "\n")
+        earlier.append({"question": question, "text": text, "params": params,
+                        "quantities": reply.get("quantities") or {}})
+        self._step(run_dir, manifest, "follow", started)
+        return shown
+
     def _start(self, question: str, prompt: str, metas: dict, to: str, quality: str, *,
                plan: dict | None, repair: bool | None = None,
                extra: dict | None = None) -> tuple[Path, dict]:
@@ -338,7 +405,7 @@ class AskRunner:
             if scene:
                 arrays |= {f"scene.{k}": v for k, v in scene[1].items()}
             np.savez_compressed(run_dir / "data.npz", t=result.t, **arrays)
-            values = {k: q.value for k, q in result.quantities.items()} | result.params
+            values = _values(result)
             self.log(f"physics: {len(result.checks)} checks passed"
                      + (" (simulated)" if plan.get("sim") else ""))
         lesson = plan_mod.fill(plan, values) | {"model_meta": meta}
@@ -530,6 +597,12 @@ class AskRunner:
     @staticmethod
     def _save(run_dir: Path, manifest: dict) -> None:
         (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+
+
+def _values(result) -> dict[str, float]:
+    """Everything a placeholder may name."""
+    return ({k: q.value for k, q in result.quantities.items()} | result.params
+            if result is not None else {})
 
 
 def _number(value: float, unit: str) -> str:

@@ -1,6 +1,8 @@
 """Ask runs: plan validation across levels, number filling, and climbing without Manim."""
 
 import json
+import math
+import re
 from pathlib import Path
 
 import pytest
@@ -424,7 +426,7 @@ def test_a_quantity_may_use_the_ones_above_it():
 
 @pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling", "newtons_cradle",
                                   "magnetic_bottle", "maxwell_speeds", "swing_resonance",
-                                  "electric_dipole", "spinning_top",
+                                  "electric_dipole", "spinning_top", "like_charges",
                                   "magnetorotational_instability"])
 def test_example_simulations_still_pass(name):
     from phy.sim import run
@@ -1007,3 +1009,127 @@ def test_every_kind_of_item_moves_in_manim():
     changed = [not np.array_equal(a, mob.points) for a, mob in zip(before, mobs)]
     # Only the rim of the turning disk and the last rod stand still.
     assert changed.count(False) == 2 and not mobs[-1].get_updaters()
+
+
+# --------------------------------------------------------------------- #
+# Follow-up questions, field lines and label places                     #
+# --------------------------------------------------------------------- #
+
+def test_a_follow_up_measures_what_it_needs(tmp_path):
+    reply = {"text": "It is fastest at {fast:.2f}, with period {T_sim:.3f}.",
+             "quantities": {"fast": {"expr": "v", "reduce": "max", "description": "top speed"}},
+             "next": {"do": "ask", "text": "Why does friction heat things?"}}
+    runner, prompts = _runner(tmp_path, [json.dumps(reply)] * 2)
+    run_dir, manifest = runner.ask("spring", plan=SIM_PLAN)
+    shown = runner.follow(run_dir, "How fast does it get?")
+    fast = float(re.search(r"fastest at ([\d.]+)", shown)[1])
+    assert fast == pytest.approx(2, abs=0.01) and 'm2m "Why does friction' in shown
+    assert "How fast does it get?" in prompts[0] and "{T_sim:.2f}" in prompts[0]
+    assert "{{" not in plan_mod.FOLLOW_CHARTER
+
+    runner.follow(run_dir, "Are you sure?")
+    assert "Q: How fast does it get?" in prompts[1]
+    saved = json.loads((run_dir / "manifest.json").read_text())
+    assert [f["question"] for f in saved["followups"]] == ["How fast does it get?", "Are you sure?"]
+    assert saved["outputs"] == manifest["outputs"]
+    assert (run_dir / "followups.md").read_text().count("## ") == 2
+
+
+def test_a_what_if_follow_up_compares_before_and_after(tmp_path):
+    reply = {"text": "From {was_T_sim:.3f} to {T_sim:.3f}.", "params": {"k": 8}}
+    runner, _ = _runner(tmp_path, [json.dumps(reply)])
+    run_dir, _ = runner.ask("spring", plan=SIM_PLAN)
+    shown = runner.follow(run_dir, "What if the spring is stiffer?")
+    was, now = map(float, re.search(r"From ([\d.]+) to ([\d.]+)\.", shown).groups())
+    k = SPRING["params"]["k"]
+    k = k["value"] if isinstance(k, dict) else k
+    assert was / now == pytest.approx(math.sqrt(8 / k), rel=0.01)
+    assert "`m2m change k=8`" in shown
+    assert json.loads((run_dir / "plan.json").read_text())["sim"] == SPRING  # untouched
+
+
+@pytest.mark.parametrize("bad, problem", [
+    ({"text": "It takes 4.44 s."}, "typed number"), ({"text": "{nope:.2f}"}, "names no"),
+    ({"text": "{was_T_sim:.2f}"}, "names no"), ({"text": "x", "params": {"zz": 1}}, "no parameter zz"),
+    ({"text": "x", "quantities": {"T_sim": {"expr": "x", "reduce": "max"}}}, "already exist"),
+    ({"text": "x", "quantities": {"q": {"expr": "qq", "reduce": "max"}}}, "unknown name"),
+    ({"text": "x", "next": {"do": "dance"}}, "next must be"), ({}, "text is required"),
+])
+def test_a_bad_follow_up_goes_back_once(bad, problem, tmp_path):
+    runner, prompts = _runner(tmp_path, [json.dumps(bad), json.dumps({"text": "Fine."})])
+    run_dir, _ = runner.ask("spring", plan=SIM_PLAN)
+    assert "Fine." in runner.follow(run_dir, "why?")
+    assert problem in prompts[1]
+
+
+def test_a_question_at_the_prompt_is_a_follow_up(tmp_path, monkeypatch, capsys):
+    from mythos import cli
+
+    runner, _ = _runner(tmp_path, [json.dumps({"text": "Because."})])
+    run_dir, manifest = runner.ask("spring", plan=SIM_PLAN)
+    replies = iter(["why is that?", "plot", "q"])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    cli._climb_prompt(runner, run_dir, manifest, "l")
+    assert "Because." in capsys.readouterr().out
+    saved = json.loads((run_dir / "manifest.json").read_text())
+    assert saved["followups"] and "plot" in saved["outputs"]
+
+
+CHARGES = {"type": "lines", "x": [-3, 3], "y": [-2, 2], "around": [["-a", 0]], "count": 8,
+           "vector": ["(X+a)/((X+a)**2+Y**2)-(X-a)/((X-a)**2+Y**2)",
+                      "Y/((X+a)**2+Y**2)-Y/((X-a)**2+Y**2)"]}
+
+
+def test_field_lines_run_from_charge_to_charge():
+    import numpy as np
+
+    from phy.scene import check_scene, drawn_lines, evaluate
+
+    assert check_scene({"items": [CHARGES]}, {"a"}) == []
+    t = np.linspace(0, 1, 50)
+    for a in (1.0, 1 + t / 2):
+        meta, arrays = evaluate({"items": [CHARGES]}, {"t": t, "a": a}, 50)
+        assert len(arrays["0.moments"]) == (1 if np.ndim(a) == 0 else 50)
+        at = float(np.ravel(a)[-1])
+        lines, places, ways = drawn_lines(arrays, 0, t, 1.0)
+        assert len(lines) == 8 and np.isfinite(lines).all()
+        ends = np.hypot(lines[:, -1, 0] - at, lines[:, -1, 1])
+        # Lines of a line-charge pair are circles through both; the inner ones stay in view.
+        assert (ends < 0.15).sum() >= 4
+        inner = lines[np.argmin(ends)]
+        x, y = inner[(np.hypot(inner[:, 0] - at, inner[:, 1]) > 0.2)
+                     & (np.hypot(inner[:, 0] + at, inner[:, 1]) > 0.2)].T
+        flux = np.arctan2(y, x + at) - np.arctan2(y, x - at)  # constant along a line
+        assert np.ptp(np.unwrap(flux)) < 0.05
+        assert (np.hypot(*ways.T) > 0).all()
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"around": None}, "must be a list"), ({"count": 90}, "at most 40"), ({"y": 3}, "need x: [lo, hi]"),
+    ({"around": [["zz", 0]]}, "unknown name"), ({"vector": [1]}, "must be [vx, vy]"),
+])
+def test_bad_field_lines_are_named(change, problem):
+    from phy.scene import check_scene
+
+    errors = check_scene({"items": [CHARGES | change]}, {"a"})
+    assert any(problem in e for e in errors), errors
+
+
+def test_labels_keep_clear_of_each_other():
+    import numpy as np
+
+    from phy.scene import place_labels
+
+    s = np.linspace(-3, 3, 60)
+    zero = np.zeros_like(s)
+    bodies = np.array([np.c_[s, zero], np.c_[-s, zero], np.c_[zero + 0.1, zero]])
+    size = np.array([[1.0, 0.3]] * 3)
+    offsets = place_labels(bodies, size, np.full(3, 0.1),
+                           [(b, np.array([0.2, 0.2])) for b in bodies], [-5, 5, -2, 2])
+    centres = bodies + offsets
+    covered = 0
+    for a, b in ((0, 1), (0, 2), (1, 2)):
+        covered += (np.abs(centres[a] - centres[b]) < size[0] * 0.98).all(axis=1).sum()
+    assert covered <= 6  # of 180: they all meet in the middle
+    turns = (np.diff(offsets, axis=1) != 0).any(axis=2).sum()
+    assert turns <= 6  # and they do not flicker

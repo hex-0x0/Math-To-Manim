@@ -57,13 +57,13 @@ claude /login
 You get the text, then a prompt that takes you as far as you want:
 
 ```
-[Enter = plot | gif | video | explainer | zeta=<value> | zeta=<a>,<b> to compare | describe a change | q]
+[Enter = plot | gif | video | explainer | zeta=<value> | zeta=<a>,<b> to compare | describe a change | ask a question? | q]
 >
 ```
 
 Press Enter for the next level, type a level to jump to it, type `zeta=0.3` to
 try another value, `zeta=0.05,0.3` to see both side by side, or say what you
-want different ("show two pendulums").
+want different ("show two pendulums"). Anything ending in `?` is a follow-up question.
 
 The same steps as single commands, for scripts or for picking up a run later:
 
@@ -74,12 +74,19 @@ The same steps as single commands, for scripts or for picking up a run later:
 .venv/bin/m2m change zeta=0.3        # what if? A new run, no model call
 .venv/bin/m2m change zeta=0.05,0.3   # compare 2 to 4 values side by side, no model call
 .venv/bin/m2m change "make the barrier twice as wide"   # revise it, one model call
+.venv/bin/m2m follow "What if it is twice as heavy?"    # a follow-up question, one model call
 .venv/bin/m2m runs                   # list your runs
 ```
 
 A comparison adds `compare-<name>-<values>.png` (one curve per value) and `.gif`
 (all of them moving on one clock, to one scale) to the run. Every variant must
 pass its checks.
+
+A **follow-up** is answered in text from the same run. It can measure something new
+(how long until it first points along the field?) or solve the system again with
+other values and compare before and after. Those numbers are computed and checked
+like the rest. Answers are added to `followups.md`, and the run itself does not
+change. If the run cannot answer, you get a command to try instead.
 
 Any other `change` makes a new run and leaves the first one alone. With new values, every number is
 recomputed and the checks run again; the wording stays, and `answer.md` says
@@ -167,10 +174,13 @@ behind anything else.
 **Fields of force and flow** are `vectors`: a grid of arrows for an electric field,
 a wind or a current, which can follow the bodies that cause it. Longer means
 stronger, but lengths level off near a source so its neighbours stay readable. See
-[`electric_dipole.json`](examples/plans/electric_dipole.json). 2D scenes only.
+[`electric_dipole.json`](examples/plans/electric_dipole.json). `lines` draws the
+same kind of field as field lines, traced from the charges that make it; see
+[`like_charges.json`](examples/plans/like_charges.json). Lines show the shape of a
+field, not its exact strength. Both are for 2D scenes only.
 
 Scene items are particles (with trails), rods, springs, arrows, circles,
-turning disks, anchors, live text, swarms, grids of vectors, curves (a string, a wave) and heatmaps (a
+turning disks, anchors, live text, swarms, grids of vectors, field lines, curves (a string, a wave) and heatmaps (a
 field as colour). Their positions are expressions of the
 simulated state, so the GIF (matplotlib) and the video and explainer (Manim)
 draw every frame from the same solved arrays.
@@ -241,6 +251,7 @@ runs/ask/<timestamp>-<slug>/
   explainer.mp4     explainer (render-explainer.log)
   lesson_scene.py   the fixed Manim template
   compare-*.png/gif comparisons, if you asked for any
+  followups.md      follow-up questions and answers, if you asked any
   chart.json        the figure's curves, if it is not a curve over time
   manifest.json     timings, outputs, skipped levels and status
 ```

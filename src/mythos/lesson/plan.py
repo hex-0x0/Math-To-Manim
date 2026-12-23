@@ -140,6 +140,11 @@ C. Neither ("model": null, "sim": null) only for questions with nothing that mov
      are the point each arrow sits on, next to t, state, derived and params, so the field can follow moving
      charges. Longer means stronger, capped near a source; "full" optionally sets the strength of a
      full-length arrow. List it before the bodies. 2D only. Whenever a field causes the motion, show it.
+   {{"type":"lines","vector":["...X, Y..."," ..."],"x":[-3,3],"y":[-2,2],"around":[["x1",0]],"count":12}}
+     FIELD LINES of the same kind of field, the classic picture of charges, magnets and currents. They start
+     evenly spaced around each charge in "around" (list the positive charges only, or every charge when all
+     have one sign), and/or pass through the points in "from": [[x,y],...]. Use lines for the shape of a
+     field and vectors for its strength, rarely both. Not for a field that is the same everywhere.
    Any item may have "body": 0 to follow one body of the swarm: its expressions may then use that body's
      state, e.g. a red particle with a trail inside a gas.
    3D: when the motion is truly three-dimensional (a helix, a precessing top, a tilted orbit), give every
@@ -266,6 +271,78 @@ def with_params(plan: dict, values: dict[str, float]) -> dict:
         else:
             params[name] = value
     return plan
+
+
+FOLLOW_CHARTER = f"""A learner has just seen the answer below, worked out from a physics simulation, and asks a follow-up
+question. Answer it from THIS run. You return ONE JSON object and nothing else:
+{{"text": "2-6 plain sentences, <= {MAX_ANSWER_WORDS} words, answering the question first. No LaTeX.",
+  "equation": "one LaTeX equation if it helps, or null",
+  "params": {{}},      new values for parameters of the run, only for a what-if question ("what if it is twice as heavy?")
+  "quantities": {{}},  new measurements this answer needs and the run does not have yet (only if the plan has a sim), e.g.
+                     {{"lost": {{"expr": "E", "reduce": "final", "unit": "J", "description": "energy left at the end"}}}}
+                     expr uses the plan's params, state and derived. reduce is max, min, final, initial, mean, growth, slope
+                     or period, with optional "from" and "to" times; without reduce, expr uses params and quantities.
+  "next": null}}       or, if this run cannot answer it, what the learner should do: {{"do": "change", "text": "..."}} to
+                     alter this system, or {{"do": "ask", "text": "..."}} for a new question that stands on its own
+RULES
+- Python measures everything. Every number from the physics must be a placeholder naming a quantity or parameter, such as
+  "{{T_sim:.2f}} s"; never type a decimal. Read each description: say exactly what the quantity is.
+- With "params", every placeholder gives the value for the NEW values, and "{{was_T_sim:.2f}}" the value before. Compare them.
+  Every check of the plan must still hold with the new values.
+- If the question corrects a mistake in the answer, say so plainly.
+- Say what is not shown by this simulation instead of guessing. Then give the general physics in words.
+"""
+
+
+def follow_prompt(question: str, plan: dict, values: list[str], answer: str,
+                  earlier: list[dict]) -> str:
+    kept = {k: v for k, v in plan.items() if k not in ("beats", "video", "gif")}
+    said = "".join(f"\nQ: {e['question']}\nA: {e['text']}\n" for e in earlier[-5:])
+    return (f"{FOLLOW_CHARTER}\nTHE PLAN OF THE RUN (JSON):\n{json.dumps(kept)}\n\n"
+            "WHAT IT MEASURED:\n" + "\n".join(values) + f"\n\nTHE ANSWER THE LEARNER READ:\n"
+            f"{answer}\n" + (f"\nEARLIER FOLLOW-UPS:{said}" if said else "")
+            + f"\nTHE LEARNER NOW ASKS:\n{question}\n")
+
+
+def followed(plan: dict, reply: dict) -> dict:
+    """The plan with a follow-up's parameter values and extra quantities."""
+    new = with_params(plan, reply["params"]) if reply.get("params") else copy.deepcopy(plan)
+    if reply.get("quantities"):
+        new["sim"]["quantities"] = {**(new["sim"].get("quantities") or {}), **reply["quantities"]}
+    return new
+
+
+def check_follow(reply: Any, plan: dict, model_meta: dict | None) -> list[str]:
+    """Problems with a follow-up's reply; empty means it can be computed and filled."""
+    if not isinstance(reply, dict) or not isinstance(reply.get("text"), str) or not reply["text"]:
+        return ["text is required"]
+    extra, params = reply.get("quantities") or {}, reply.get("params") or {}
+    if not isinstance(extra, dict) or not isinstance(params, dict) or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) for v in params.values()):
+        return ["params must map names to numbers, and quantities must be an object"]
+    if extra and not plan.get("sim"):
+        return ["quantities can only be added to a plan with a sim"]
+    taken = sorted(set(extra) & set((plan.get("sim") or {}).get("quantities") or {}))
+    if taken:
+        return [f"quantities {taken} already exist; give the new ones other names"]
+    try:
+        meta, errors = physics_meta(followed(plan, reply), model_meta)
+    except ValueError as exc:
+        return [str(exc)]
+    if errors:
+        return errors
+    ctx = _Context(meta)
+    if params:
+        ctx.names |= {f"was_{name}" for name in ctx.names}
+    ctx.prose("text", reply["text"])
+    words = len(_PLACEHOLDER.sub("N", reply["text"]).split())
+    if words > MAX_ANSWER_WORDS:
+        ctx.errors.append(f"text: {words} words; the limit is {MAX_ANSWER_WORDS}")
+    after = reply.get("next")
+    if after is not None and not (isinstance(after, dict) and after.get("do") in ("change", "ask")
+                                  and isinstance(after.get("text"), str) and after["text"]):
+        ctx.errors.append('next must be null or {"do": "change" or "ask", "text": "..."}')
+    return ctx.errors
 
 
 # --------------------------------------------------------------------- #

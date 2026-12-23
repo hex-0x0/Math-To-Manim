@@ -1,0 +1,311 @@
+{
+ "title": "Field lines of two approaching positive charges",
+ "claim": "Field lines of like charges never join; they bend apart around a zero-field point that stays halfway between equal charges.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "A positive charge launched at an equal fixed charge",
+  "params": {
+   "k": {
+    "value": 1,
+    "unit": "",
+    "description": "Coulomb constant (scaled)"
+   },
+   "q1": {
+    "value": 1,
+    "unit": "",
+    "description": "fixed positive charge"
+   },
+   "q2": {
+    "value": 1,
+    "unit": "",
+    "description": "moving positive charge"
+   },
+   "m": {
+    "value": 1,
+    "unit": "",
+    "description": "mass of the moving charge"
+   },
+   "x0": {
+    "value": 4,
+    "unit": "",
+    "description": "starting separation"
+   },
+   "v0": {
+    "value": 1.5,
+    "unit": "",
+    "description": "launch speed toward the fixed charge"
+   }
+  },
+  "state": {
+   "x": {
+    "initial": "x0",
+    "label": "separation",
+    "unit": ""
+   },
+   "v": {
+    "initial": "-v0",
+    "label": "velocity",
+    "unit": ""
+   }
+  },
+  "equations": {
+   "x": "v",
+   "v": "k*q1*q2/(m*x**2)"
+  },
+  "derived": {
+   "xn": {
+    "expr": "x/(1+sqrt(q2/q1))",
+    "label": "zero-field point distance from fixed charge",
+    "unit": ""
+   },
+   "F": {
+    "expr": "k*q1*q2/x**2",
+    "label": "repulsive force",
+    "unit": ""
+   },
+   "En": {
+    "expr": "m*v**2/2+k*q1*q2/x",
+    "label": "total energy",
+    "unit": ""
+   }
+  },
+  "quantities": {
+   "d_min": {
+    "expr": "x",
+    "reduce": "min",
+    "unit": "",
+    "description": "closest separation measured in the run"
+   },
+   "d_min_theory": {
+    "expr": "k*q1*q2/(m*v0**2/2+k*q1*q2/x0)",
+    "unit": "",
+    "description": "closest separation from energy conservation"
+   },
+   "null_min": {
+    "expr": "xn",
+    "reduce": "min",
+    "unit": "",
+    "description": "zero-field point distance from fixed charge at closest approach"
+   },
+   "F_max": {
+    "expr": "F",
+    "reduce": "max",
+    "unit": "",
+    "description": "largest repulsive force"
+   },
+   "force_gain": {
+    "expr": "F_max*x0**2/(k*q1*q2)",
+    "unit": "",
+    "description": "largest force divided by starting force"
+   },
+   "force_gain_theory": {
+    "expr": "(x0/d_min_theory)**2",
+    "unit": "",
+    "description": "force gain from the inverse square law"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "energy is conserved",
+     "expr": "En",
+     "rtol": 1e-06
+    }
+   ],
+   "expect": [
+    {
+     "name": "closest approach matches energy conservation",
+     "value": "d_min",
+     "equals": "d_min_theory",
+     "rtol": 0.01
+    },
+    {
+     "name": "force follows the inverse square law",
+     "value": "force_gain",
+     "equals": "force_gain_theory",
+     "rtol": 0.02
+    }
+   ]
+  },
+  "t_end": 5.5,
+  "time_unit": ""
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "lines",
+    "vector": [
+     "q1*X/(X**2+Y**2)**1.5+q2*(X-x)/((X-x)**2+Y**2)**1.5",
+     "q1*Y/(X**2+Y**2)**1.5+q2*Y/((X-x)**2+Y**2)**1.5"
+    ],
+    "x": [
+     -2.5,
+     5.5
+    ],
+    "y": [
+     -3,
+     3
+    ],
+    "around": [
+     [
+      0,
+      0
+     ],
+     [
+      "x",
+      0
+     ]
+    ],
+    "count": 14
+   },
+   {
+    "type": "particle",
+    "at": [
+     "xn",
+     0
+    ],
+    "color": "yellow",
+    "size": "s",
+    "label": "zero field"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "x",
+     0
+    ],
+    "vector": [
+     "F",
+     0
+    ],
+    "scale": 0.7,
+    "color": "green"
+   },
+   {
+    "type": "particle",
+    "at": [
+     0,
+     0
+    ],
+    "color": "red",
+    "size": "l",
+    "label": "+ fixed"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "x",
+     0
+    ],
+    "color": "orange",
+    "size": "l",
+    "label": "+ moving"
+   },
+   {
+    "type": "text",
+    "at": [
+     -2.3,
+     2.7
+    ],
+    "text": "separation {x:.2f}"
+   }
+  ],
+  "view": [
+   -2.5,
+   5.5,
+   -3,
+   3
+  ]
+ },
+ "answer": {
+  "text": "The lines leave both charges outward and never cross or connect the two. As the charges get closer, the lines between them bend sharply sideways and crowd together. Halfway between equal charges the two fields cancel, leaving a zero-field point. Far away, the pattern looks like that of one charge twice as big. Here the moving charge is pushed back, stopping at separation {d_min:.2f} in scaled units, where the force is {force_gain:.0f} times its starting value. This picture assumes the motion is much slower than light.",
+  "equation": "\\vec E = kq\\left(\\frac{\\hat r_1}{r_1^2}+\\frac{\\hat r_2}{r_2^2}\\right)",
+  "numbers": [
+   "d_min",
+   "d_min_theory",
+   "null_min",
+   "force_gain"
+  ]
+ },
+ "figure": {
+  "series": [
+   "x",
+   "xn"
+  ],
+  "t_max": 5.5,
+  "notes": [
+   "closest separation {d_min:.2f}",
+   "zero-field point then at {null_min:.2f}"
+  ],
+  "log": false
+ },
+ "gif": {
+  "t_max": 5.5,
+  "speed": 0.8
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 5.5,
+   "speed": 0.6,
+   "caption": "Lines squeeze apart as the charges close in."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "What happens when two positive charges meet?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 5.5,
+   "speed": 0.55,
+   "caption": "Field lines bend away from each other, never joining."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\vec E =",
+    "\\vec E_1",
+    "+",
+    "\\vec E_2"
+   ],
+   "highlight": [
+    1,
+    3
+   ],
+   "caption": "Each point feels both fields added as arrows."
+  },
+  {
+   "kind": "sim",
+   "t_max": 5.5,
+   "speed": 0.7,
+   "plot": [
+    "x",
+    "xn"
+   ],
+   "caption": "The zero-field point stays halfway between equal charges."
+  },
+  {
+   "kind": "value",
+   "text": "Force grows {force_gain:.0f} times by closest approach",
+   "caption": "Inverse square law: closer means a much stronger push."
+  },
+  {
+   "kind": "compare",
+   "param": "v0",
+   "values": [
+    1.2,
+    1.8
+   ],
+   "t_max": 5.5,
+   "speed": 0.7,
+   "caption": "A faster launch gets closer and squeezes lines more."
+  },
+  {
+   "kind": "headline",
+   "text": "Like charges: lines bend apart, never connect."
+  }
+ ]
+}
