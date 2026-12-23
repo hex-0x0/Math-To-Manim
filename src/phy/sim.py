@@ -41,8 +41,10 @@ REDUCERS = ("max", "min", "final", "initial", "mean", "growth", "slope", "period
 MAX_T_END = 600.0
 #: Loosest tolerances a spec may ask for, so a check cannot be made meaningless.
 MAX_EXPECT_RTOL, MAX_INVARIANT_RTOL = 0.1, 0.05
-#: Wall-clock limit for one integration.
+#: CPU time for one integration, so a busy machine does not fail a good run.
 MAX_SOLVE_SECONDS = 120.0
+#: Most jumps (bounces, collisions) in one run.
+MAX_EVENTS = 500
 #: Largest change allowed when a field is solved again on half the grid.
 MAX_GRID_CHANGE = {1: 0.05, 2: 0.15}
 _SAFE_CHARS = re.compile(r"^[A-Za-z0-9_+\-*/^()., ]*$")
@@ -105,6 +107,7 @@ class SimSpec:
     converge_until: float | None = None
     fields: dict[str, Any] = field(default_factory=dict)
     grid: dict | None = None
+    events: list[dict] = field(default_factory=list)
     raw: dict = field(repr=False, default_factory=dict)
 
     @classmethod
@@ -131,6 +134,7 @@ class SimSpec:
                             if checks.get("converge_until") is not None else None),
             fields=dict(spec.get("fields") or {}),
             grid=spec.get("grid"),
+            events=list(spec.get("events") or []),
             raw=spec,
         )
 
@@ -213,6 +217,22 @@ def check_spec(spec: Any) -> list[str]:
         need(f"sim.state.{name}", _initial(init), p_names)
     for name, init in fields.items():
         need(f"sim.fields.{name}", _initial(init), p_names | axes)
+    events = spec.get("events") or []
+    if not isinstance(events, list) or (events and fields):
+        errors.append("sim.events must be a list, and only without sim.fields")
+        events = []
+    now = set(state) | p_names | {"t"}
+    for i, event in enumerate(events):
+        where = f"sim.events[{i}]"
+        jump = event.get("set") if isinstance(event, dict) else None
+        if not isinstance(jump, dict) or not jump or not set(jump) <= set(state):
+            errors.append(f"{where}: set must give new values for one or more of {sorted(state)}")
+            continue
+        need(f"{where}.when", event.get("when", ""), now)
+        if event.get("direction", "down") not in ("down", "up"):
+            errors.append(f"{where}: direction must be down or up")
+        for name, text in jump.items():
+            need(f"{where}.set.{name}", text, now)
     over_grid = (series_names - set(derived)) | set(fields) | axes | grads
     for name, rhs in equations.items():
         need(f"sim.equations.{name}", rhs,
@@ -241,6 +261,11 @@ def check_spec(spec: Any) -> list[str]:
             errors.append(f"sim.quantities.{name}: reduce must be one of {REDUCERS}")
         need(f"sim.quantities.{name}", q.get("expr"),
              series_names if reduce else p_names | earlier)
+        for key in ("from", "to"):
+            if key in q:
+                need(f"sim.quantities.{name}.{key}", q[key], p_names | earlier)
+                if not reduce:
+                    errors.append(f"sim.quantities.{name}: {key} needs a reduce")
         earlier.add(name)
     checks = spec.get("checks") or {}
     for i, inv in enumerate(checks.get("invariants") or []):
@@ -377,11 +402,131 @@ class _Solution:
     ok: bool
     message: str
     state: np.ndarray               # (state variables, times)
-    space: Space | None
+    space: Space | None = None
+    events: list[float] = field(default_factory=list)  # when the state jumped
 
 
 class _TooSlow(RuntimeError):
     pass
+
+
+_TOO_SLOW = (f"still solving after {MAX_SOLVE_SECONDS:.0f} s of computing; use fewer grid points, a shorter "
+             "t_end or slower dynamics")
+
+
+def _with_events(spec: SimSpec, params: dict[str, float], f, y: np.ndarray,
+                 t_eval: np.ndarray, rtol: float) -> _Solution:
+    """Integrate piece by piece, applying each event's jump when its ``when`` crosses zero.
+
+    Contacts that close at the same instant (a row of touching balls) are
+    applied one after another. A crossing the solver stepped over, such as
+    bounces that pile up without end, is an error rather than a ball that
+    falls through the floor.
+    """
+    names, pvals, end = list(spec.state), list(params.values()), float(t_eval[-1])
+    order = names + list(params) + ["t"]
+    whens = [_lambda(parse(e["when"], set(order)), order) for e in spec.events]
+    signs = [1.0 if e.get("direction", "down") == "down" else -1.0 for e in spec.events]
+    jumps = [{names.index(n): _lambda(parse(x, set(order)), order) for n, x in e["set"].items()}
+             for e in spec.events]
+    # gap(i) > 0 means event i has not happened; it fires as the gap closes.
+    def gap(i, t, y):
+        return signs[i] * float(whens[i](*y, *pvals, t))
+
+    def closing(i, t, y, least=0.0):
+        """Is the gap shrinking, by more than ``least`` of its size over the run?"""
+        eps = 1e-8 * end
+        change = gap(i, t + eps, y + eps * np.asarray(f(t, y))) - gap(i, t, y)
+        return change / 1e-8 < -least * size
+
+    def jump(i, t, y):
+        new = y.copy()
+        for j, fn in jumps[i].items():
+            new[j] = float(fn(*y, *pvals, t))
+        return new
+
+    shift = [0.0] * len(whens)
+    watch = []
+    for i in range(len(whens)):
+        def fires(t, y, i=i):
+            return gap(i, t, y) + shift[i]
+        fires.terminal, fires.direction = True, -1
+        watch.append(fires)
+
+    size = max([abs(gap(i, 0.0, y)) for i in range(len(whens))])
+    size = size or float(np.max(np.abs(y))) or 1.0
+    turned: set[int] = set()  # events whose jump has reversed the approach before
+    out = np.full((len(names), len(t_eval)), np.nan)
+    now, times = 0.0, []
+
+    def fail(message):
+        return _Solution(False, message, np.empty((len(names), 0)), events=times)
+
+    def piled_up(i):
+        return (f"event {i} was stepped over near t = {now:.4g}: the bounces pile up faster than "
+                "they can be resolved. End the run before that, or make them lose less energy")
+
+    while True:
+        ahead = np.where(t_eval >= now)[0]
+        gaps = [gap(i, now, y) for i in range(len(whens))]
+        armed = [g > 1e-9 * size or (abs(g) <= 1e-9 * size and not closing(i, now, y))
+                 for i, g in enumerate(gaps)]
+        # Bodies resting in contact have a gap of zero give or take rounding: only a
+        # real approach may count, so ask for slightly more than touching.
+        shift[:] = [1e-7 * size if abs(g) <= 3e-8 * size and not closing(i, now, y, least=1e-5)
+                    else 0.0 for i, g in enumerate(gaps)]
+        with np.errstate(all="ignore"):
+            sol = solve_ivp(f, (now, end), y, method="DOP853", t_eval=t_eval[ahead],
+                            events=watch, rtol=rtol, atol=rtol * 1e-3)
+        # With no sample inside the piece, SciPy returns an empty list for y.
+        path = np.reshape(sol.y, (len(names), len(sol.t)))
+        if sol.status < 0 or not np.all(np.isfinite(path)):
+            return fail(sol.message)
+        out[:, ahead[:len(sol.t)]] = path
+        for i in range(len(whens)):
+            gaps = [gap(i, t, s) for t, s in zip(sol.t, path.T)]
+            size = max([size, *map(abs, gaps)])
+            if armed[i] and gaps and min(gaps) < -1e-6 * size:
+                return fail(piled_up(i))
+        if sol.status == 0:
+            return _Solution(True, "", out, events=times)
+        i = next(i for i, hits in enumerate(sol.t_events) if len(hits))
+        now, y = float(sol.t_events[i][0]), np.array(sol.y_events[i][0])
+        for _ in range(50):
+            y = jump(i, now, y)
+            times.append(now)
+            also = [j for j in range(len(whens)) if j != i
+                    and abs(gap(j, now, y)) <= 2e-7 * size
+                    and closing(j, now, y, least=1e-5)]
+            if not also:
+                break
+            i = also[0]
+        if len(times) > MAX_EVENTS:
+            return fail(f"more than {MAX_EVENTS} events by t = {now:.4g}; end the run earlier")
+        if not closing(i, now, y):
+            turned.add(i)
+        elif i in turned:
+            return fail(piled_up(i))
+        else:  # crossed without turning back: step off the zero
+            eps = 1e-9 * end
+            now, y = now + eps, y + eps * np.asarray(f(now, y))
+        if now >= end:
+            out[:, t_eval >= now] = y[:, None]
+            return _Solution(True, "", out, events=times)
+
+
+def _precompute(expr: sp.Expr, known: dict[str, Any], coords: set[str],
+                fixed: dict[str, np.ndarray]) -> sp.Expr:
+    """Replace parts that depend only on position (a slit, a barrier, a damping edge) with
+    arrays worked out once and put in ``fixed``, instead of at every step."""
+    names = {str(symbol) for symbol in expr.free_symbols}
+    if not expr.args or not names & coords:
+        return expr
+    if names <= set(known):
+        used, name = sorted(names), f"fixed_{len(fixed)}__"
+        fixed[name] = np.asarray(_lambda(expr, used)(*[known[u] for u in used]), dtype=float)
+        return sp.Symbol(name)
+    return expr.func(*[_precompute(a, known, coords, fixed) for a in expr.args], evaluate=False)
 
 
 def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol: float,
@@ -394,6 +539,7 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
     y0 = [_scalar(_initial(spec.state[n]), params) for n in names]
     k = len(names)
     grid, size, compiled, wanted = None, 0, [], set()
+    fixed: dict[str, np.ndarray] = {}  # parts of the equations that never change
     if fields:
         grid = Grid.build(spec.grid, coarse)
         size = int(np.prod(grid.shape))
@@ -405,12 +551,15 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
             start = fn(*[(params | coords)[u] for u in used])
             y0 = np.concatenate([y0, np.broadcast_to(
                 np.asarray(start, dtype=float), grid.shape).ravel()])
-            compiled.append(compile_expr(spec.equations[f], allowed))
+            expr = _precompute(parse(spec.equations[f], allowed), params | coords, set(coords),
+                               fixed)
+            used = sorted(str(symbol) for symbol in expr.free_symbols)
+            compiled.append((_lambda(expr, used), used))
             wanted |= set(compiled[-1][1]) & grads
-    deadline = time.monotonic() + MAX_SOLVE_SECONDS
+    deadline = time.thread_time() + MAX_SOLVE_SECONDS
 
     def f(t, y):
-        if time.monotonic() > deadline:
+        if time.thread_time() > deadline:
             raise _TooSlow
         args = list(y[:k]) + pvals + [t]
         out = [float(g(*args)) for g in rhs]
@@ -418,13 +567,19 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
             return out
         values = {f: y[k + i * size:k + (i + 1) * size].reshape(grid.shape)
                   for i, f in enumerate(fields)}
-        env = (dict(zip(order, args)) | coords | values
+        env = (dict(zip(order, args)) | coords | fixed | values
                | grid.derivatives(values, wanted))
         rates = [np.asarray(out, dtype=float)]
         for fn, used in compiled:
             rate = np.array(np.broadcast_to(fn(*[env[u] for u in used]), grid.shape), dtype=float)
             rates.append(grid.hold_edges(rate).ravel())
         return np.concatenate(rates)
+
+    if spec.events:
+        try:
+            return _with_events(spec, params, f, np.array(y0, dtype=float), t_eval, rtol)
+        except _TooSlow:
+            return _Solution(False, _TOO_SLOW, np.empty((k, 0)))
 
     # LSODA switches to an implicit method when diffusion makes the grid stiff.
     method = "LSODA" if fields and len(grid.axes) == 1 else "DOP853"
@@ -433,8 +588,7 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
             sol = solve_ivp(f, (0.0, float(t_eval[-1])), y0, method=method, t_eval=t_eval,
                             rtol=rtol, atol=rtol * 1e-3)
     except _TooSlow:
-        return _Solution(False, f"still solving after {MAX_SOLVE_SECONDS:.0f} s; use fewer grid "
-                         "points, a shorter t_end or slower dynamics", np.empty((k, 0)), None)
+        return _Solution(False, _TOO_SLOW, np.empty((k, 0)))
     ok = bool(sol.success and sol.y.shape[1] == len(t_eval) and np.all(np.isfinite(sol.y)))
     space = None
     if fields and ok:
@@ -468,7 +622,11 @@ def _converges(spec: SimSpec, params: dict[str, float], t: np.ndarray, fine: _So
         return Check(name, False, rough.message)
     change = 0.0
     if spec.state:
-        a, b = rough.state[:, upto], fine.state[:, upto]
+        # At a jump the two runs differ for the instant between their event times.
+        near = np.zeros_like(upto)
+        for when in rough.events + fine.events:
+            near |= np.abs(t - when) <= 1e-4 * spec.t_end
+        a, b = rough.state[:, upto & ~near], fine.state[:, upto & ~near]
         scale = np.maximum(np.max(np.abs(b), axis=1, keepdims=True), 1e-12)
         change = float(np.max(np.abs(a - b) / scale))
     for f in spec.fields:
@@ -482,11 +640,11 @@ def _converges(spec: SimSpec, params: dict[str, float], t: np.ndarray, fine: _So
                  f"max relative change {change:.2e} (allowed {allowed:g})")
 
 
-def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> SimResult:
+def run(spec: SimSpec | dict) -> SimResult:
     """Integrate the spec and run every check."""
     if isinstance(spec, dict):
         spec = SimSpec.from_dict(spec)
-    params = {k: float(v["value"]) for k, v in spec.params.items()} | dict(overrides or {})
+    params = {k: float(v["value"]) for k, v in spec.params.items()}
     n = _samples(spec)
     t = np.linspace(0.0, spec.t_end, n)
     checks: list[Check] = []
@@ -494,7 +652,8 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
     fine = _integrate(spec, params, t, rtol=1e-10 if not spec.fields
                       else 1e-6 if "y" in spec.grid else 1e-8)
     checks.append(Check("the solver reaches t_end with finite values", fine.ok,
-                        fine.message if not fine.ok else f"{n} samples to t = {spec.t_end:g}"))
+                        fine.message if not fine.ok else f"{n} samples to t = {spec.t_end:g}"
+                        + (f", {len(fine.events)} events" if spec.events else "")))
     if not fine.ok:
         empty = {k: Series(np.full(n, np.nan), k) for k in spec.state}
         return SimResult(spec, params, t, empty, {}, checks)
@@ -519,7 +678,11 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
     quantities: dict[str, Quantity] = {}
     for name, q in spec.quantities.items():
         if q.get("reduce"):
-            value = _reduce(q["reduce"], t, _evaluate(q["expr"], env, n))
+            known = params | {k: v.value for k, v in quantities.items()}
+            window = ((t >= _scalar(q.get("from", 0), known) - 1e-12)
+                      & (t <= _scalar(q.get("to", spec.t_end), known) + 1e-12))
+            value = (_reduce(q["reduce"], t[window], _evaluate(q["expr"], env, n)[window])
+                     if window.sum() >= 3 else float("nan"))
         else:
             value = _scalar(q["expr"],
                             params | {k: v.value for k, v in quantities.items()})
@@ -527,7 +690,7 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
 
     bad = sorted(k for k, q in quantities.items() if not np.isfinite(q.value))
     checks.append(Check("every quantity is a finite number", not bad,
-                        f"not finite: {bad} (e.g. a period from a run with under two cycles)"
+                        f"not finite: {bad} (e.g. a period from under two cycles, or an empty from/to window)"
                         if bad else f"{len(quantities)} quantities"))
     for inv in spec.invariants:
         values = _evaluate(inv["expr"], env, n)

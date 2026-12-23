@@ -4,6 +4,7 @@
     m2m "..." --to gif                           # straight to a level
     m2m more                                     # next level for the last run
     m2m change zeta=0.5                          # what if? (no model call)
+    m2m change zeta=0.05,0.3                     # both, side by side
     m2m change "show two pendulums"              # revise it in words
     math-to-manim-mythos run "explain quantum field theory" --render -q m
     math-to-manim-mythos run "the heat equation" --offline
@@ -154,15 +155,31 @@ def _ask_run_dir(target: str | None):
 _ASSIGN = re.compile(r"([A-Za-z_]\w*)=(\S+)")
 
 
-def _parse_change(words: list[str]) -> tuple[dict[str, float], str | None]:
-    """``k=2 m=0.5`` sets parameters; anything else is a request in words."""
+def _parse_change(words: list[str]) -> tuple[dict, str | None]:
+    """``k=2 m=0.5`` sets parameters, ``k=1,2`` lists values to compare; the rest is words."""
     pairs = [_ASSIGN.fullmatch(w) for w in " ".join(words).split()]
     if pairs and all(pairs):
         try:
-            return {p[1]: float(p[2]) for p in pairs}, None
+            return {p[1]: ([float(v) for v in p[2].split(",")] if "," in p[2] else float(p[2]))
+                    for p in pairs}, None
         except ValueError as exc:
             raise ValueError(f"parameter values must be numbers: {exc}") from None
     return {}, " ".join(words)
+
+
+def _apply_change(runner, run_dir, words: list[str], **options):
+    """A changed run ``(run_dir, manifest)``, or None after a comparison (added to the run)."""
+    params, request = _parse_change(words)
+    lists = {k: v for k, v in params.items() if isinstance(v, list)}
+    if not lists:
+        return runner.change(run_dir, params=params, request=request, **options)
+    if len(lists) > 1:
+        raise ValueError("list values for one parameter at a time")
+    (name, values), = lists.items()
+    fixed = {k: v for k, v in params.items() if k != name}
+    for path in runner.compare(run_dir, name, values, fixed):
+        print(f"{'compare':<10} {path}")
+    return None
 
 
 def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
@@ -175,7 +192,7 @@ def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
         example = next(iter((plan.get("sim") or {}).get("params") or plan.get("params") or []), None)
         offer = [f"Enter = {nxt}"] if nxt else []
         offer += [lv for lv in LEVELS[LEVELS.index(nxt) + 1:]] if nxt else []
-        offer += [f"{example}=<value>"] if example else []
+        offer += [f"{example}=<value>", f"{example}=<a>,<b> to compare"] if example else []
         print(f"\n[{' | '.join([*offer, 'describe a change', 'q'])}]", file=sys.stderr)
         try:
             reply = input("> ").strip()
@@ -193,10 +210,11 @@ def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
                       file=sys.stderr)
                 continue
             else:
-                params, request = _parse_change([reply])
-                before = {}
-                run_dir, manifest = runner.change(run_dir, params=params, request=request,
-                                                  quality=quality)
+                changed = _apply_change(runner, run_dir, [reply], quality=quality)
+                if changed is None:
+                    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+                    continue
+                before, (run_dir, manifest) = {}, changed
         except (ValueError, RuntimeError) as exc:  # say what went wrong and keep going
             print(f"error: {exc}", file=sys.stderr)
             continue
@@ -248,12 +266,12 @@ def _cmd_change(args: argparse.Namespace) -> int:
 
     runner = AskRunner(command=args.command, model=args.model, timeout=args.timeout)
     try:
-        params, request = _parse_change(args.change)
-        run_dir, manifest = runner.change(_ask_run_dir(args.run), params=params, request=request,
-                                          to=args.to, quality=args.quality)
+        changed = _apply_change(runner, _ask_run_dir(args.run), args.change, to=args.to,
+                                quality=args.quality)
     except (ValueError, RuntimeError) as exc:
         raise SystemExit(f"error: {exc}") from None
-    _show(run_dir, manifest, {})
+    if changed:
+        _show(*changed, {})
     return 0
 
 
@@ -374,7 +392,8 @@ def build_parser() -> argparse.ArgumentParser:
     change = sub.add_parser(
         "change", help="New run from a saved one: k=2 (no model call) or a change in words")
     change.add_argument("change", nargs="+",
-                        help="parameter values (k=2 m=0.5) or a request in words")
+                        help="parameter values (k=2 m=0.5), values to compare side by side "
+                             "(k=1,2,4), or a request in words")
     change.add_argument("--run", default=None, help="run id, path or 'last' (default)")
     change.add_argument("--to", default=None, choices=levels,
                         help="level to render (default: the level the saved run reached)")

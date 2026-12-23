@@ -48,6 +48,7 @@ from mythos.settings import DEFAULT_COMMAND, DEFAULT_MODEL, DEFAULT_TIMEOUT, def
 OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
            "video": "video.mp4", "explainer": "explainer.mp4"}
 SCENES = {"video": "Video", "explainer": "Explainer"}  # classes in SCENE_SOURCE
+MAX_COMPARED = 4  # systems side by side
 SCENE_FILE = "lesson_scene.py"
 SCENE_SOURCE = '''from pathlib import Path
 from manim import Scene
@@ -160,6 +161,55 @@ class AskRunner:
                            plan=None if request else plan, repair=True,
                            extra={"changed_from": run_dir.name, "changed_params": params or {},
                                   "change_request": request})
+
+    def compare(self, run_dir: Path, name: str, values: list[float],
+                params: dict[str, float] | None = None) -> list[Path]:
+        """The same system with several values of one parameter, side by side. No model call.
+
+        Adds ``compare-<name>.png`` (one curve per value) and, when there is a
+        scene, ``compare-<name>.gif`` (all of them moving on one clock) to the run.
+        """
+        from phy import render as phy_render
+        from phy import scene as phy_scene
+
+        run_dir = Path(run_dir)
+        if not 2 <= len(set(values)) == len(values) <= MAX_COMPARED:
+            raise ValueError(f"compare 2 to {MAX_COMPARED} different values of a parameter")
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        _, metas = model_catalog()
+        started = time.time()
+        solved = []
+        for value in values:
+            label = f"{name} = {value:g}"
+            variant = plan_mod.with_params(plan, (params or {}) | {name: value})
+            problems = self._problems(variant, metas)
+            if problems:
+                raise ValueError(f"{label}: " + "; ".join(problems))
+            try:
+                result, _, scene = self._solve(variant, metas)
+            except PhysicsCheckFailed as exc:
+                raise PhysicsCheckFailed(f"with {label}, {exc}", exc.problems) from None
+            solved.append((label, result, scene))
+            self.log(f"{label}: {len(result.checks)} checks passed")
+        # What the comparison shows is part of its name, so another one does not replace it.
+        fixed = "".join(f"-{k}-{v:g}" for k, v in (params or {}).items())
+        stem = f"compare-{name}-" + "-".join(f"{v:g}" for v in values) + fixed
+        title = plan.get("title")
+        outputs = [phy_render.compare([(label, r) for label, r, _ in solved],
+                                      plan.get("figure") or {}, run_dir / f"{stem}.png",
+                                      title=title)]
+        if all(scene for *_, scene in solved):
+            gif = plan.get("gif") or {}
+            outputs.append(phy_scene.animate_side_by_side(
+                [(label, *scene, r.t) for label, r, scene in solved], run_dir / f"{stem}.gif",
+                t_max=gif.get("t_max"), speed=float(gif.get("speed", 1.0)), title=title,
+                stamp={"compared": name, "systems": [r.stamp() for _, r, _ in solved]}))
+        manifest.setdefault("comparisons", []).append(
+            {"parameter": name, "values": values, "params": params or {},
+             "outputs": [str(p) for p in outputs]})
+        self._step(run_dir, manifest, "compare", started)
+        return outputs
 
     def _start(self, question: str, prompt: str, metas: dict, to: str, quality: str, *,
                plan: dict | None, repair: bool | None = None,
@@ -278,11 +328,33 @@ class AskRunner:
         Returns the result (None without physics), the filled lesson, and the
         evaluated scene ``(meta, arrays)`` (None without one).
         """
+        started = time.time()
+        result, meta, scene = self._solve(plan, metas, run_dir / "checks.json")
+        values = {}
+        if result is not None:
+            arrays = {k: s.values for k, s in result.series.items()}
+            if scene:
+                arrays |= {f"scene.{k}": v for k, v in scene[1].items()}
+            np.savez_compressed(run_dir / "data.npz", t=result.t, **arrays)
+            values = {k: q.value for k, q in result.quantities.items()} | result.params
+            self.log(f"physics: {len(result.checks)} checks passed"
+                     + (" (simulated)" if plan.get("sim") else ""))
+        lesson = plan_mod.fill(plan, values) | {"model_meta": meta}
+        (run_dir / "lesson.json").write_text(json.dumps(lesson, indent=1), encoding="utf-8")
+        self._step(run_dir, manifest, "physics", started)
+        return result, lesson, scene
+
+    @staticmethod
+    def _solve(plan: dict, metas: dict, stamp: Path | None = None):
+        """Run the plan's physics: ``(result, meta, scene)``, all None without any.
+
+        Raises :class:`PhysicsCheckFailed` unless every check passes; ``stamp``
+        gets the checks either way.
+        """
         from phy import scene as phy_scene
         from phy.checks import report
 
-        started = time.time()
-        result, values, meta, scene = None, {}, None, None
+        result, meta, scene = None, None, None
         if plan.get("model") or plan.get("sim"):
             if plan.get("model"):
                 from phy.models import REGISTRY, get
@@ -301,28 +373,21 @@ class AskRunner:
                     raise PhysicsCheckFailed(problem, [problem]) from exc
                 meta = result.spec.describe() | {"has_scene": True}
                 look = plan["scene"]
-            (run_dir / "checks.json").write_text(
-                json.dumps(result.stamp(), indent=1, default=float), encoding="utf-8")
+            if stamp:
+                stamp.write_text(json.dumps(result.stamp(), indent=1, default=float),
+                                 encoding="utf-8")
             if not result.verified:
                 raise PhysicsCheckFailed("physics checks failed; not rendering:\n"
                                          + report(result.checks),
                                          [f"{c.name}: {c.detail}" for c in result.checks
                                           if not c.passed])
-            arrays = {k: s.values for k, s in result.series.items()}
             if look:
-                env = {"t": result.t} | arrays | result.params
+                env = ({"t": result.t} | {k: s.values for k, s in result.series.items()}
+                       | result.params)
                 scene = phy_scene.evaluate(look, env, len(result.t),
                                            getattr(result, "space", None))
                 meta["scene"] = scene[0]
-                arrays |= {f"scene.{k}": v for k, v in scene[1].items()}
-            np.savez_compressed(run_dir / "data.npz", t=result.t, **arrays)
-            values = {k: q.value for k, q in result.quantities.items()} | result.params
-            self.log(f"physics: {len(result.checks)} checks passed"
-                     + (" (simulated)" if plan.get("sim") else ""))
-        lesson = plan_mod.fill(plan, values) | {"model_meta": meta}
-        (run_dir / "lesson.json").write_text(json.dumps(lesson, indent=1), encoding="utf-8")
-        self._step(run_dir, manifest, "physics", started)
-        return result, lesson, scene
+        return result, meta, scene
 
     def _render(self, level: str, run_dir: Path, lesson: dict, result, scene,
                 quality: str, manifest: dict) -> None:

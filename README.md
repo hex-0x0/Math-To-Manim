@@ -57,12 +57,13 @@ claude /login
 You get the text, then a prompt that takes you as far as you want:
 
 ```
-[Enter = plot | gif | video | explainer | zeta=<value> | describe a change | q]
+[Enter = plot | gif | video | explainer | zeta=<value> | zeta=<a>,<b> to compare | describe a change | q]
 >
 ```
 
 Press Enter for the next level, type a level to jump to it, type `zeta=0.3` to
-try another value, or say what you want different ("show two pendulums").
+try another value, `zeta=0.05,0.3` to see both side by side, or say what you
+want different ("show two pendulums").
 
 The same steps as single commands, for scripts or for picking up a run later:
 
@@ -71,11 +72,16 @@ The same steps as single commands, for scripts or for picking up a run later:
 .venv/bin/m2m more                   # the next level for the last run
 .venv/bin/m2m more --to explainer    # every level up to the explainer
 .venv/bin/m2m change zeta=0.3        # what if? A new run, no model call
+.venv/bin/m2m change zeta=0.05,0.3   # compare 2 to 4 values side by side, no model call
 .venv/bin/m2m change "make the barrier twice as wide"   # revise it, one model call
 .venv/bin/m2m runs                   # list your runs
 ```
 
-`change` never touches the run it starts from. With new values, every number is
+A comparison adds `compare-<name>-<values>.png` (one curve per value) and `.gif`
+(all of them moving on one clock, to one scale) to the run. Every variant must
+pass its checks.
+
+Any other `change` makes a new run and leaves the first one alone. With new values, every number is
 recomputed and the checks run again; the wording stays, and `answer.md` says
 so. If the checks fail with the new values, the plan goes to the model once to
 be corrected.
@@ -136,6 +142,18 @@ dimensions with fixed, free or periodic edges. `derived` turns a field into a
 series: an integral, a maximum, or its value at a point. See
 [`two_slits.json`](examples/plans/two_slits.json) (2D) and
 [`quantum_tunnelling.json`](examples/plans/quantum_tunnelling.json) (1D).
+
+**Bounces and collisions** are `events`: when an expression crosses zero, the
+state jumps, e.g. `{"when": "y", "set": {"v": "-e*v"}}`. Touching bodies pass a
+hit along in order, and bounces that pile up without end are refused instead of
+letting the ball fall through the floor. See
+[`newtons_cradle.json`](examples/plans/newtons_cradle.json).
+
+**3D scenes** give positions as `[x, y, z]`, with a floor grid for depth and an
+optional camera angle; see
+[`magnetic_bottle.json`](examples/plans/magnetic_bottle.json). The view is
+orthographic and fixed, and items are drawn in list order, so nothing hides
+behind anything else.
 
 Scene items are particles (with trails), rods, springs, arrows, circles,
 turning disks, anchors, live text, curves (a string, a wave) and heatmaps (a
@@ -199,6 +217,7 @@ runs/ask/<timestamp>-<slug>/
   video.mp4         video  (render-video.log)
   explainer.mp4     explainer (render-explainer.log)
   lesson_scene.py   the fixed Manim template
+  compare-*.png/gif comparisons, if you asked for any
   manifest.json     timings, outputs, skipped levels and status
 ```
 

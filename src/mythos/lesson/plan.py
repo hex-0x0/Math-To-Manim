@@ -81,10 +81,19 @@ B. "sim": when no model fits but something moves, write a simulation spec. Pytho
      point, one coordinate per axis). Quantities, plots and invariants use those series, never a field.
      Field invariants need rtol about 0.01. Typical checks: pulse speed (argmax, reduce slope), decay
      rate of a mode (probe, reduce growth), conserved integral, amplitude ratio.
+   - BOUNCES, COLLISIONS, kicks and switches: add "events" (not with fields). The state jumps when an
+     expression crosses zero:
+       "events": [{{"when": "y - r", "direction": "down", "set": {{"y": "r", "v": "-e*v"}}}}]
+     direction is down (falling through zero, the default) or up. "set" uses the values just before the
+     jump, so an equal-mass collision swaps: {{"v1": "v2", "v2": "v1"}}. For bodies that touch, "when" is
+     the gap between their surfaces. A ball losing energy bounces ever faster: end the run before the
+     bounces pile up. Count events with a state variable whose equation is 0 and "set": {{"n": "n + 1"}}.
    - For chaotic systems add "converge_until": <time> to checks: solver accuracy is compared only up
      to then, before nearby trajectories separate.
    - reduce is one of max, min, final, initial, mean, growth (exponential rate of |expr| over the second
-     half of the run), slope (straight-line rate of change), period. A quantity without reduce is an expression of params and
+     half of the run), slope (straight-line rate of change), period. Add "from" and/or "to"
+     (times: numbers or expressions of params and earlier quantities) to measure part of the run, e.g. one
+     bounce, or the steady state after a transient. A quantity without reduce is an expression of params and
      of quantities listed above it (theory).
    - Tolerances: expect rtol at most 0.1, invariant rtol at most 0.05. Choose honest ones.
    - Include at least one expect check that compares something MEASURED from the run with theory, and an
@@ -109,6 +118,12 @@ C. Neither ("model": null, "sim": null) only for questions with nothing that mov
    {{"type":"heatmap","value":"u","map":"diverging|sequential"}}   a 2D field as colour, filling the grid
      (diverging for signed waves, sequential for amounts such as temperature or |psi|^2); over a 1D grid
      add "y": [lo, hi] to draw it as a coloured bar (a hot rod). List it first, so other items lie on top.
+   3D: when the motion is truly three-dimensional (a helix, a precessing top, a tilted orbit), give every
+     position and vector as [x, y, z] and curves a "z" (z is up). Python projects it. Add
+     {{"type":"floor","size":<half-width>,"z":<height>}} for depth, and optionally "camera":
+     {{"azimuth": 35, "elevation": 22}} (degrees) next to "items". Leave "view" out. Text positions become
+     fractions of the picture, [0.03, 0.95] = top left. A sphere is a circle with a 3D center; draw rings
+     as curves. No disk, anchor or heatmap in 3D.
    colors: blue orange green red purple sky yellow grey white. Pick t_end, initial values and the view so
    the motion is clearly visible and stays on screen for the whole run.
    - Draw what an observer would see. If the system rotates or orbits, draw it in the lab frame: put the

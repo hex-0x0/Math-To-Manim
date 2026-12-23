@@ -1,0 +1,444 @@
+{
+ "title": "Why Newton's cradle sends out exactly one ball",
+ "claim": "Momentum and energy must both be conserved, and only one ball leaving at the incoming speed satisfies both.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Newton's cradle as five equal balls on a line",
+  "params": {
+   "m": {
+    "value": 1.0,
+    "unit": "kg",
+    "description": "mass of each ball"
+   },
+   "r": {
+    "value": 0.5,
+    "unit": "m",
+    "description": "ball radius"
+   },
+   "d": {
+    "value": 0.1,
+    "unit": "m",
+    "description": "tiny gap between resting balls"
+   },
+   "g0": {
+    "value": 1.5,
+    "unit": "m",
+    "description": "extra gap ahead of the moving ball"
+   },
+   "v0": {
+    "value": 1.0,
+    "unit": "m/s",
+    "description": "speed of the incoming ball"
+   }
+  },
+  "state": {
+   "x1": {
+    "initial": "-(2*r+d)-g0",
+    "label": "ball 1 position",
+    "unit": "m"
+   },
+   "x2": {
+    "initial": 0,
+    "label": "ball 2 position",
+    "unit": "m"
+   },
+   "x3": {
+    "initial": "2*r+d",
+    "label": "ball 3 position",
+    "unit": "m"
+   },
+   "x4": {
+    "initial": "2*(2*r+d)",
+    "label": "ball 4 position",
+    "unit": "m"
+   },
+   "x5": {
+    "initial": "3*(2*r+d)",
+    "label": "ball 5 position",
+    "unit": "m"
+   },
+   "v1": {
+    "initial": "v0",
+    "label": "ball 1",
+    "unit": "m/s"
+   },
+   "v2": {
+    "initial": 0,
+    "label": "ball 2",
+    "unit": "m/s"
+   },
+   "v3": {
+    "initial": 0,
+    "label": "ball 3",
+    "unit": "m/s"
+   },
+   "v4": {
+    "initial": 0,
+    "label": "ball 4",
+    "unit": "m/s"
+   },
+   "v5": {
+    "initial": 0,
+    "label": "ball 5",
+    "unit": "m/s"
+   }
+  },
+  "equations": {
+   "x1": "v1",
+   "x2": "v2",
+   "x3": "v3",
+   "x4": "v4",
+   "x5": "v5",
+   "v1": "0",
+   "v2": "0",
+   "v3": "0",
+   "v4": "0",
+   "v5": "0"
+  },
+  "events": [
+   {
+    "when": "x2-x1-2*r",
+    "direction": "down",
+    "set": {
+     "v1": "v2",
+     "v2": "v1"
+    }
+   },
+   {
+    "when": "x3-x2-2*r",
+    "direction": "down",
+    "set": {
+     "v2": "v3",
+     "v3": "v2"
+    }
+   },
+   {
+    "when": "x4-x3-2*r",
+    "direction": "down",
+    "set": {
+     "v3": "v4",
+     "v4": "v3"
+    }
+   },
+   {
+    "when": "x5-x4-2*r",
+    "direction": "down",
+    "set": {
+     "v4": "v5",
+     "v5": "v4"
+    }
+   }
+  ],
+  "derived": {
+   "E": {
+    "expr": "m*(v1**2+v2**2+v3**2+v4**2+v5**2)/2",
+    "label": "total kinetic energy",
+    "unit": "J"
+   },
+   "P": {
+    "expr": "m*(v1+v2+v3+v4+v5)",
+    "label": "total momentum",
+    "unit": "kg m/s"
+   }
+  },
+  "quantities": {
+   "v_in": {
+    "expr": "v0",
+    "unit": "m/s",
+    "description": "speed of the incoming ball"
+   },
+   "zero": {
+    "expr": "0",
+    "unit": "m/s",
+    "description": "zero speed"
+   },
+   "v_out": {
+    "expr": "v5",
+    "reduce": "final",
+    "unit": "m/s",
+    "description": "final speed of the last ball"
+   },
+   "v_rest": {
+    "expr": "sqrt(v1**2+v2**2+v3**2+v4**2)",
+    "reduce": "final",
+    "unit": "m/s",
+    "description": "combined final speed of balls 1 to 4"
+   },
+   "two_ball_energy": {
+    "expr": "2*(v0/2)**2/v0**2",
+    "unit": "",
+    "description": "energy fraction if two balls left at half speed (momentum kept)"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "energy is conserved",
+     "expr": "E",
+     "rtol": 1e-06
+    },
+    {
+     "name": "momentum is conserved",
+     "expr": "P",
+     "rtol": 1e-06
+    }
+   ],
+   "expect": [
+    {
+     "name": "last ball leaves at the incoming speed",
+     "value": "v_out",
+     "equals": "v_in",
+     "rtol": 0.01
+    },
+    {
+     "name": "the other four balls end at rest",
+     "value": "v_rest",
+     "equals": "zero",
+     "atol": 1e-06
+    }
+   ]
+  },
+  "t_end": 4.5,
+  "time_unit": "s"
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "curve",
+    "s": [
+     0,
+     1
+    ],
+    "x": "-4+12*s",
+    "y": "-r",
+    "color": "grey"
+   },
+   {
+    "type": "circle",
+    "center": [
+     "x1",
+     0
+    ],
+    "radius": "r",
+    "color": "blue"
+   },
+   {
+    "type": "circle",
+    "center": [
+     "x2",
+     0
+    ],
+    "radius": "r",
+    "color": "orange"
+   },
+   {
+    "type": "circle",
+    "center": [
+     "x3",
+     0
+    ],
+    "radius": "r",
+    "color": "green"
+   },
+   {
+    "type": "circle",
+    "center": [
+     "x4",
+     0
+    ],
+    "radius": "r",
+    "color": "purple"
+   },
+   {
+    "type": "circle",
+    "center": [
+     "x5",
+     0
+    ],
+    "radius": "r",
+    "color": "red"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "x1",
+     1.1
+    ],
+    "vector": [
+     "v1",
+     0
+    ],
+    "scale": 1.5,
+    "color": "blue"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "x2",
+     1.1
+    ],
+    "vector": [
+     "v2",
+     0
+    ],
+    "scale": 1.5,
+    "color": "orange"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "x3",
+     1.1
+    ],
+    "vector": [
+     "v3",
+     0
+    ],
+    "scale": 1.5,
+    "color": "green"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "x4",
+     1.1
+    ],
+    "vector": [
+     "v4",
+     0
+    ],
+    "scale": 1.5,
+    "color": "purple"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "x5",
+     1.1
+    ],
+    "vector": [
+     "v5",
+     0
+    ],
+    "scale": 1.5,
+    "color": "red"
+   },
+   {
+    "type": "text",
+    "at": [
+     -3.8,
+     2.6
+    ],
+    "text": "last ball speed {v5:.2f} m/s"
+   }
+  ],
+  "view": [
+   -4,
+   8,
+   -2,
+   3
+  ]
+ },
+ "answer": {
+  "text": "When the first ball hits, the collision passes along the row and the last ball leaves at the incoming speed, while the rest stay put. Two things must be conserved: momentum and kinetic energy. Sending out two balls at half speed would keep momentum but carry only {two_ball_energy:.0%} of the energy, so it is forbidden. Any split other than one ball at the full speed breaks one of the two rules. The incoming ball therefore ends with the last ball leaving at {v_out:.2f} m/s, and the other four balls end at rest.",
+  "equation": "\\sum_i m v_i = m v_0 \\quad\\text{and}\\quad \\sum_i \\tfrac12 m v_i^2 = \\tfrac12 m v_0^2",
+  "numbers": [
+   "v_out",
+   "v_in",
+   "v_rest",
+   "two_ball_energy"
+  ]
+ },
+ "figure": {
+  "series": [
+   "v1",
+   "v2",
+   "v3",
+   "v4",
+   "v5"
+  ],
+  "t_max": 4.5,
+  "notes": [
+   "The last ball leaves at {v_out:.2f} m/s",
+   "The other four end at {v_rest:.2f} m/s"
+  ],
+  "log": false
+ },
+ "gif": {
+  "t_max": 4.5,
+  "speed": 0.6
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 4.5,
+   "speed": 0.5,
+   "caption": "One ball in, one ball out."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "v1",
+    "v2",
+    "v3",
+    "v4",
+    "v5"
+   ],
+   "t_max": 4.5,
+   "marks": [],
+   "caption": "The speed is handed down the row.",
+   "duration": 6,
+   "log": false
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "Why does exactly one ball come out?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 4.5,
+   "speed": 0.5,
+   "caption": "One ball strikes; one ball leaves."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\sum m v_i = m v_0",
+    "\\quad",
+    "\\sum \\tfrac12 m v_i^2 = \\tfrac12 m v_0^2"
+   ],
+   "highlight": [
+    0,
+    2
+   ],
+   "caption": "Momentum and energy must both be kept."
+  },
+  {
+   "kind": "value",
+   "text": "Two balls at half speed would carry only {two_ball_energy:.0%} of the energy",
+   "caption": "Momentum is fine, but energy goes missing."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "v1",
+    "v2",
+    "v3",
+    "v4",
+    "v5"
+   ],
+   "t_max": 4.5,
+   "marks": [],
+   "caption": "Each collision hands the full speed to the next ball.",
+   "duration": 8,
+   "log": false
+  },
+  {
+   "kind": "headline",
+   "text": "Two conservation laws allow only one ball."
+  }
+ ]
+}

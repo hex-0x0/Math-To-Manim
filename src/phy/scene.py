@@ -30,6 +30,7 @@ TYPES = {
     "text": ("at",),
     "curve": (),
     "heatmap": (),
+    "floor": (),
 }
 #: Okabe-Ito, colour-blind safe; light variants for dark backgrounds are in the Manim beat.
 COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D55E00",
@@ -39,6 +40,8 @@ COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D
 MAPS = {"diverging": "RdBu_r", "sequential": "inferno"}
 #: Points per curve that has its own parameter s.
 CURVE_POINTS = 200
+#: Default viewpoint for three-dimensional scenes, in degrees.
+CAMERA = {"azimuth": 35.0, "elevation": 22.0}
 SIZES = {"s": 5, "m": 9, "l": 14}
 
 
@@ -59,6 +62,11 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
         except SpecError as exc:
             errors.append(f"{where}: {exc}")
 
+    solid = is_3d(scene)
+    camera = scene.get("camera") or {}
+    if not isinstance(camera, dict) or not set(camera) <= set(CAMERA) or not all(
+            isinstance(v, (int, float)) for v in camera.values()):
+        errors.append("scene.camera may give azimuth and elevation in degrees")
     for i, item in enumerate(scene["items"]):
         where = f"scene.items[{i}]"
         kind = item.get("type") if isinstance(item, dict) else None
@@ -67,10 +75,13 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
             continue
         for key in TYPES[kind]:
             point = item.get(key)
-            if not (isinstance(point, list) and len(point) == 2):
-                errors.append(f"{where}.{key} must be [x, y]")
+            size = 3 if solid and kind != "text" else 2
+            if not (isinstance(point, list) and len(point) == size):
+                errors.append(f"{where}.{key} must be "
+                              + ("[x, y, z], like the rest of this 3D scene" if size == 3
+                                 else "[x, y]"))
                 continue
-            for axis, text in zip("xy", point):
+            for axis, text in zip("xyz", point):
                 need(f"{where}.{key}.{axis}", text)
         if kind == "curve":
             own = "s" in item
@@ -78,8 +89,15 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                 errors.append(f"{where}.s must be [lo, hi] numbers")
             if not own and len(axes) != 1:
                 errors.append(f'{where}: a curve needs "s": [lo, hi], or fields on a grid of x only')
-            for key in ("x", "y"):
-                need(f"{where}.{key}", item.get(key, ""), {"s"} if own else {*fields, *axes})
+            for key in ("x", "y", "z") if solid else ("x", "y"):
+                need(f"{where}.{key}", item.get(key, 0 if key == "z" else ""), {"s"} if own else {*fields, *axes})
+        if solid and kind in ("heatmap", "disk", "anchor"):
+            errors.append(f"{where}: a 3D scene cannot draw a {kind}")
+        if kind == "floor":
+            if not solid:
+                errors.append(f"{where}: floor is for 3D scenes")
+            if not (isinstance(item.get("size"), (int, float)) and item["size"] > 0):
+                errors.append(f"{where}: floor needs a size, its half-width")
         if kind == "heatmap":
             if not fields:
                 errors.append(f"{where}: a heatmap needs sim.fields")
@@ -113,6 +131,39 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
     return errors
 
 
+def is_3d(scene: dict) -> bool:
+    """A scene is 3D when any item has a z."""
+    return any(isinstance(item, dict) and (
+        item.get("type") == "floor" or "z" in item
+        or any(isinstance(item.get(k), list) and len(item[k]) == 3
+               for k in TYPES.get(item.get("type"), ()))) for item in scene["items"])
+
+
+class _Camera:
+    """Orthographic view: 3D points to the plane of the picture."""
+
+    def __init__(self, scene: dict):
+        look = CAMERA | (scene.get("camera") or {})
+        a, e = np.radians(look["azimuth"]), np.radians(look["elevation"])
+        self.right = (-np.sin(a), np.cos(a), 0.0)
+        self.up = (-np.sin(e) * np.cos(a), -np.sin(e) * np.sin(a), np.cos(e))
+
+    def __call__(self, x, y, z):
+        return tuple(d[0] * x + d[1] * y + d[2] * z for d in (self.right, self.up))
+
+
+def _floor_path(size: float, lines: int = 8) -> tuple[np.ndarray, np.ndarray]:
+    """One unbroken line that draws a square grid."""
+    ticks = np.linspace(-size, size, lines + 1)
+    ends = np.array([[-size, size] if k % 2 == 0 else [size, -size]
+                     for k in range(lines + 1)]).ravel()
+    across = np.repeat(ticks, 2)
+    # Rows end at y = size, x = +-size; carry on down the columns from that corner.
+    corner = np.sign(ends[-1])
+    return (np.concatenate([ends, np.repeat(corner * -ticks, 2)[0:]]),
+            np.concatenate([across, -ends]))
+
+
 def _interval(value: Any) -> bool:
     return (isinstance(value, list) and len(value) == 2
             and all(isinstance(v, (int, float)) for v in value) and value[0] < value[1])
@@ -131,7 +182,9 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
 
     Array keys are ``"<item index>.<field>"``, e.g. ``"0.at_x"``, ``"2.to_y"``.
     Curves are (n, points) and heatmaps (n, ny, nx); ``space`` holds the solved fields.
+    A 3D scene is projected here, so everything downstream draws in two dimensions.
     """
+    camera = _Camera(scene) if is_3d(scene) else None
     arrays: dict[str, np.ndarray] = {}
 
     def arr(text: Any) -> np.ndarray:
@@ -154,8 +207,10 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
                 "label": item.get("label"), "size": SIZES.get(item.get("size", "m"), 9),
                 "trail": float(item.get("trail", 0.0)), "dashed": bool(item.get("dashed"))}
         for key in TYPES[kind]:
-            arrays[f"{i}.{key}_x"], arrays[f"{i}.{key}_y"] = (arr(item[key][0]),
-                                                              arr(item[key][1]))
+            point = [arr(text) for text in item[key]]
+            if camera and kind != "text":
+                point = camera(*point)
+            arrays[f"{i}.{key}_x"], arrays[f"{i}.{key}_y"] = point
         if kind == "arrow":
             scale = arr(item.get("scale", 1))
             arrays[f"{i}.vector_x"] *= scale
@@ -165,10 +220,16 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
         if kind == "disk":
             arrays[f"{i}.angle"] = arr(item.get("angle", 0))
         if kind == "curve":
-            for key in ("x", "y"):
-                arrays[f"{i}.{key}"] = (along(item[key], item["s"]) if "s" in item
-                                        else on_grid(item[key], env, space, n)
-                                        .astype(np.float32))
+            line = [along(item.get(key, 0), item["s"]) if "s" in item
+                    else on_grid(item.get(key, 0), env, space, n).astype(np.float32)
+                    for key in (("x", "y", "z") if camera else ("x", "y"))]
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = camera(*line) if camera else line
+        if kind == "floor":  # drawn as a thin grey curve
+            x, y = _floor_path(float(item["size"]))
+            z = arr(item.get("z", 0))[:, None]
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = (np.broadcast_to(v, (n, len(x))).astype(np.float32)
+                                                  for v in camera(x[None, :], y[None, :], z))
+            meta |= {"type": "curve", "color": COLORS["grey"], "thin": True}
         if kind == "heatmap":
             v = on_grid(item["value"], env, space, n).astype(np.float32)
             v = v if v.ndim == 3 else v[:, None, :]
@@ -188,8 +249,30 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
             arrays[f"{i}.text"] = np.array(
                 [item["text"].format(**{f: values[f][j] for f in fields}) for j in range(n)])
         items.append(meta)
-    view = scene.get("view") or _auto_view(items, arrays)
+    if scene.get("view") and not camera:
+        view = _fit_waves(scene["view"], scene, arrays)
+    else:
+        view = _auto_view(items, arrays)
+    if camera:  # text sits at a fraction of the picture, since its plane is not x, y
+        for i, item in enumerate(items):
+            if item["type"] == "text":
+                for key, lo, hi in (("at_x", *view[:2]), ("at_y", *view[2:])):
+                    arrays[f"{i}.{key}"] = lo + arrays[f"{i}.{key}"] * (hi - lo)
     return {"items": items, "view": [float(v) for v in view]}, arrays
+
+
+def _fit_waves(view: list[float], scene: dict, arrays: dict[str, np.ndarray]) -> list[float]:
+    """A given view made tall enough for every solved wave: its peaks are not known when
+    the scene is written, and they change with the parameters."""
+    x0, x1, y0, y1 = map(float, view)
+    for i, item in enumerate(scene["items"]):
+        if item["type"] == "curve" and "s" not in item:
+            x, y = arrays[f"{i}.x"], arrays[f"{i}.y"]
+            shown = y[(x >= x0) & (x <= x1)]
+            if shown.size:
+                pad = 0.05 * (float(shown.max()) - float(shown.min()))
+                y0, y1 = min(y0, float(shown.min()) - pad), max(y1, float(shown.max()) + pad)
+    return [x0, x1, y0, y1]
 
 
 def _auto_view(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
@@ -254,35 +337,15 @@ def sample(values: np.ndarray, t: np.ndarray, when: float) -> np.ndarray:
     return values[k] * (1 - w) + values[k + 1] * w
 
 
-def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path, *,
-            t_max: float | None = None, speed: float = 1.0, fps: int = 15, dpi: int = 72,
-            title: str | None = None, verified: bool | None = True,
-            stamp: dict | None = None) -> Path:
-    """The system moving, as a GIF (``.gif``) or MP4 (anything else)."""
-    import matplotlib
-
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: list[float]):
+    """Set up one system on ``ax``; returns the function that draws it at a time."""
     from matplotlib.patheffects import withStroke
-    from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    times = frame_times(t, t_max, speed, fps)
-    x0, x1, y0, y1 = meta["view"]
-    aspect = (x1 - x0) / (y1 - y0)
-    height = min(6.0, max(2.4, 9.0 / aspect + 0.5))  # wide, flat scenes get a short frame
-    fig = plt.figure(figsize=(min(12.0, max(5.0, height * aspect)), height))
-    ax = fig.add_axes([0.02, 0.02, 0.96, 0.9])
+    x0, x1, y0, y1 = view
     ax.set_xlim(x0, x1)
     ax.set_ylim(y0, y1)
     ax.set_aspect("equal")
     ax.axis("off")
-    if title:
-        fig.suptitle(title, fontsize=13)
-    if verified is False:
-        fig.text(0.5, 0.5, "UNVERIFIED", ha="center", va="center", fontsize=60, color="red",
-                 alpha=0.2, rotation=25)
     clock = ax.text(0.99, 0.99, "", transform=ax.transAxes, va="top", ha="right",
                     fontsize=11, color="#555555")
     outline = [withStroke(linewidth=3, foreground="white")]  # readable over a heatmap
@@ -309,7 +372,7 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
             bar, = ax.plot([], [], color="#444444", lw=4)
             artists.append((i, item, (bar,)))
         elif kind == "curve":
-            line, = ax.plot([], [], color=c, lw=2.2, ls="--" if item["dashed"] else "-")
+            line, = ax.plot([], [], color=c, lw=0.6 if item.get("thin") else 2.2, ls="--" if item["dashed"] else "-")
             artists.append((i, item, (line,)))
         elif kind == "heatmap":
             image = ax.imshow(arrays[f"{i}.value"][0], origin="lower", extent=item["extent"],
@@ -328,8 +391,7 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
     def P(i, key, when):
         return np.array([at(arrays, f"{i}.{key}_x", t, when), at(arrays, f"{i}.{key}_y", t, when)])
 
-    def frame(j):
-        when = times[j]
+    def draw(when):
         clock.set_text(f"t = {when:.2f}")
         for i, item, parts in artists:
             kind = item["type"]
@@ -383,6 +445,67 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
                 k = int(np.clip(np.searchsorted(t, when), 0, len(t) - 1))
                 parts[0].set_position(p)
                 parts[0].set_text(str(arrays[f"{i}.text"][k]))
+
+    return draw
+
+
+def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path, *,
+            t_max: float | None = None, speed: float = 1.0, fps: int = 15, dpi: int = 72,
+            title: str | None = None, verified: bool | None = True,
+            stamp: dict | None = None) -> Path:
+    """The system moving, as a GIF (``.gif``) or MP4 (anything else)."""
+    return animate_side_by_side([(None, meta, arrays, t)], out, t_max=t_max, speed=speed, fps=fps,
+                                dpi=dpi, title=title, verified=verified, stamp=stamp)
+
+
+def animate_side_by_side(systems: list[tuple], out: Path, *, t_max: float | None = None,
+                         speed: float = 1.0, fps: int = 15, dpi: int = 72,
+                         title: str | None = None, verified: bool | None = True,
+                         stamp: dict | None = None) -> Path:
+    """Several ``(name, meta, arrays, t)`` moving on one clock, drawn to one scale."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
+
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    times = min((frame_times(t, t_max, speed, fps) for *_, t in systems), key=lambda v: v[-1])
+    views = np.array([meta["view"] for _, meta, _, _ in systems])
+    view = [views[:, 0].min(), views[:, 1].max(), views[:, 2].min(), views[:, 3].max()]
+    metas = [dict(meta, items=[dict(item) for item in meta["items"]]) for _, meta, _, _ in systems]
+    for items in zip(*(m["items"] for m in metas)):  # the same colours mean the same values
+        if items[0]["type"] == "heatmap":
+            shared = [min(i["range"][0] for i in items), max(i["range"][1] for i in items)]
+            for item in items:
+                item["range"] = shared
+    aspect = (view[1] - view[0]) / (view[3] - view[2])
+    count = len(systems)
+    rows, cols = (count, 1) if aspect > 1.8 else (1, count)  # flat scenes stack
+    # Wide, flat scenes get a short frame; several share about the width of two.
+    most = 6.0 if count == 1 else 6.0 / rows ** 0.5
+    height = min(most, max(2.4 if count == 1 else 1.6, 9.0 / aspect + 0.5))
+    width = min(12.0, max(5.0 if count == 1 else 3.2, height * aspect))
+    shrink = min(1.0, 14.0 / (width * cols))
+    fig = plt.figure(figsize=(width * cols * shrink, height * rows * shrink))
+    draws = []
+    for k, ((name, _, arrays, t), meta) in enumerate(zip(systems, metas)):
+        row, col = divmod(k, cols)
+        ax = fig.add_axes([(col + 0.02) / cols, 0.02 + 0.9 * (rows - 1 - row) / rows,
+                           0.96 / cols, 0.9 / rows * (0.92 if name else 1.0)])
+        if name:
+            ax.set_title(name, fontsize=11)
+        draws.append(_panel(ax, meta, arrays, t, view))
+    if title:
+        fig.suptitle(title, fontsize=13)
+    if verified is False:
+        fig.text(0.5, 0.5, "UNVERIFIED", ha="center", va="center", fontsize=60, color="red",
+                 alpha=0.2, rotation=25)
+
+    def frame(j):
+        for draw in draws:
+            draw(times[j])
         return []
 
     anim = FuncAnimation(fig, frame, frames=len(times), blit=False)

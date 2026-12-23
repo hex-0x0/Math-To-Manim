@@ -450,7 +450,8 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
                 now = clock.get_value()
                 xs = sample(_scene_arrays(data, i, "x"), t_all, now)[::step]
                 ys = sample(_scene_arrays(data, i, "y"), t_all, now)[::step]
-                return VMobject(stroke_color=c, stroke_width=4).set_points_as_corners(
+                return VMobject(stroke_color=c, stroke_width=1 if item.get("thin") else 4
+                                ).set_points_as_corners(
                     [m((x, y)) for x, y in zip(xs, ys)])
         elif kind == "anchor":
             def draw():

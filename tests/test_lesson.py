@@ -422,7 +422,8 @@ def test_a_quantity_may_use_the_ones_above_it():
         "invariants": SPRING["checks"]["invariants"]}})
 
 
-@pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling",
+@pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling", "newtons_cradle",
+                                  "magnetic_bottle",
                                   "magnetorotational_instability"])
 def test_example_simulations_still_pass(name):
     from phy.sim import run
@@ -525,3 +526,141 @@ def test_the_terminal_prompt_climbs_changes_and_stops(tmp_path, monkeypatch, cap
     out, err = capsys.readouterr()
     assert "Enter = plot" in err and "'nonsense'?" in err and "no parameter zz" in err
     assert (run_dir / "figure.png").exists() and "4.443" in out
+
+
+# --------------------------------------------------------------------- #
+# Events, 3D scenes and comparisons                                     #
+# --------------------------------------------------------------------- #
+
+BALL = {
+    "params": {"g": 9.81, "h": 1.0, "e": 0.8}, "state": {"y": "h", "v": 0, "n": 0},
+    "equations": {"y": "v", "v": "-g", "n": 0},
+    "events": [{"when": "y", "set": {"y": 0, "v": "-e*v", "n": "n + 1"}}],
+    "quantities": {"t1": "sqrt(2*h/g)", "t2": "t1*(1 + 2*e)",
+                   "peak": {"expr": "y", "reduce": "max", "from": "t1", "to": "t2"},
+                   "bounces": {"expr": "n", "reduce": "final"}},
+    "checks": {"expect": [{"value": "peak", "equals": "e**2*h", "rtol": 0.001},
+                          {"value": "bounces", "equals": "4", "rtol": 0}]},
+    "t_end": 2.5,
+}
+
+
+def test_a_ball_bounces_to_the_right_height():
+    from phy.sim import run
+
+    result = run(BALL)
+    assert result.verified, [c for c in result.checks if not c.passed]
+    assert result.series["y"].values.min() > -1e-9
+
+
+def test_endless_bounces_are_refused_not_dropped_through_the_floor():
+    from phy.sim import run
+
+    first = run({**BALL, "t_end": 12}).checks[0]
+    assert not first.passed and ("pile up" in first.detail or "events" in first.detail)
+
+
+def test_newtons_cradle_passes_the_swing_along():
+    from phy.sim import run
+
+    balls = range(4)  # they start in contact, at rest, except the first
+    result = run({
+        "state": {f"a{i}": -0.5 if i == 0 else 0 for i in balls} | {f"w{i}": 0 for i in balls},
+        "equations": {f"a{i}": f"w{i}" for i in balls} | {f"w{i}": f"-9.81*sin(a{i})" for i in balls},
+        "events": [{"when": f"a{i + 1} - a{i}", "set": {f"w{i}": f"w{i + 1}", f"w{i + 1}": f"w{i}"}}
+                   for i in balls if i < 3],
+        "derived": {"E": " + ".join(f"w{i}**2/2 - 9.81*cos(a{i})" for i in balls)},
+        "quantities": {"out": {"expr": "a3", "reduce": "max"}, "mid": {"expr": "a1", "reduce": "max"}},
+        "checks": {"invariants": [{"expr": "E"}],
+                   "expect": [{"value": "out", "equals": "0.5", "rtol": 0.001}]},
+        "t_end": 4})
+    assert result.verified, [c for c in result.checks if not c.passed]
+    assert result.quantities["mid"].value < 1e-5
+
+
+def test_an_event_that_does_not_turn_back_fires_once_per_crossing():
+    from phy.sim import run
+
+    result = run({"state": {"x": 1, "v": 0, "n": 0}, "equations": {"x": "v", "v": "-x", "n": 0},
+                  "events": [{"when": "x", "set": {"n": "n + 1"}}],
+                  "quantities": {"count": {"expr": "n", "reduce": "final"}},
+                  "checks": {"expect": [{"value": "count", "equals": "3", "rtol": 0}]},
+                  "t_end": 18})  # falls through zero at pi/2, 5 pi/2 and 9 pi/2
+    assert result.verified, [c for c in result.checks if not c.passed]
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"events": [{"when": "y", "set": {}}]}, "set must give"),
+    ({"events": [{"when": "y", "set": {"q": 1}}]}, "set must give"),
+    ({"events": [{"when": "zz", "set": {"v": 0}}]}, "unknown name"),
+    ({"events": [{"when": "y", "direction": "both", "set": {"v": 0}}]}, "direction must be"),
+    ({"quantities": {"a": {"expr": "1", "from": 1}}}, "needs a reduce"),
+])
+def test_bad_events_are_named(change, problem):
+    from phy.sim import check_spec
+
+    assert any(problem in e for e in check_spec({**BALL, **change}))
+
+
+def test_a_3d_scene_is_projected():
+    import numpy as np
+
+    from phy.scene import check_scene, evaluate
+
+    scene = {"camera": {"azimuth": 0, "elevation": 0}, "items": [
+        {"type": "floor", "size": 2}, {"type": "particle", "at": ["x", 1, "t"]},
+        {"type": "curve", "s": [0, 1], "x": 0, "y": "s", "z": "2*s"},
+        {"type": "text", "at": [0, 1], "text": "top left"}]}
+    assert check_scene(scene, {"x"}) == []
+    t = np.linspace(0, 3, 5)
+    meta, arrays = evaluate(scene, {"t": t, "x": t * 7}, 5)
+    # Seen along x: the picture's axes are y and z, and x does not matter.
+    assert np.allclose(arrays["1.at_x"], 1) and np.allclose(arrays["1.at_y"], t)
+    assert np.allclose(arrays["2.y"][0], 2 * arrays["2.x"][0])
+    assert arrays["3.at_x"][0] == pytest.approx(meta["view"][0])
+    assert arrays["3.at_y"][0] == pytest.approx(meta["view"][3])
+    assert meta["items"][0]["type"] == "curve"
+
+    scene["items"].append({"type": "particle", "at": [0, 0]})
+    assert any("[x, y, z]" in e for e in check_scene(scene, {"x"}))
+
+
+def test_a_given_view_grows_to_show_the_whole_wave():
+    from phy.scene import evaluate
+    from phy.sim import run
+
+    result = run(PULSE)
+    meta, _ = evaluate({"items": [{"type": "curve", "x": "x", "y": "3*u"}], "view": [0, 10, -1, 1]},
+                       result.namespace(), len(result.t), result.space)
+    assert meta["view"][:3] == [0, 10, -1] and 3 < meta["view"][3] < 3.5
+
+
+def test_the_floor_is_a_full_grid():
+    import numpy as np
+
+    from phy.scene import _floor_path
+
+    x, y = _floor_path(1.0, lines=2)
+    steps = {(tuple(np.round(a, 9)), tuple(np.round(b, 9)))
+             for a, b in zip(np.c_[x, y][:-1], np.c_[x, y][1:])}
+    assert all((a[0] == b[0]) or (a[1] == b[1]) for a, b in steps)  # never a diagonal
+    full = {a[1] for a, b in steps if abs(a[0] - b[0]) == 2} , {a[0] for a, b in steps
+                                                               if abs(a[1] - b[1]) == 2}
+    assert full == ({-1, 0, 1}, {-1, 0, 1})
+
+
+def test_comparing_values_draws_them_together(tmp_path, capsys):
+    from mythos.cli import _apply_change
+
+    runner, prompts = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("spring", plan=SIM_PLAN)
+    assert _apply_change(runner, run_dir, ["k=2,8"]) is None
+    assert not prompts and (run_dir / "compare-k-2-8.png").exists()
+    stamp = json.loads((run_dir / "compare-k-2-8.json").read_text())
+    assert [s["params"]["k"] for s in stamp["systems"]] == [2.0, 8.0]
+    assert "compare-k-2-8.gif" in capsys.readouterr().out
+    manifest = json.loads((run_dir / "manifest.json").read_text())
+    assert manifest["comparisons"][0]["values"] == [2.0, 8.0] and next_level(manifest) == "plot"
+    for bad in (["k=1,2", "m=1,2"], ["k=1,1"], ["zz=1,2"]):
+        with pytest.raises(ValueError):
+            _apply_change(runner, run_dir, bad)

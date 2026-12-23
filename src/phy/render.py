@@ -142,6 +142,53 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
     return out
 
 
+def compare(results: Sequence[tuple[str, Result]], figure: dict, out: Path, *,
+            title: str | None = None) -> Path:
+    """One quantity for several runs of the same system: ``(name, result)`` pairs.
+
+    ``figure`` is a plan's figure: its first series is drawn against time, or
+    its field at the last of its times (against x, or at mid-height in 2D).
+    """
+    for _, result in results:
+        _gate(result, False)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    first = results[0][1]
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(9, 4.5), layout="constrained")
+        if figure.get("field"):
+            name, when = figure["field"], figure["times"][-1]
+            info = first.spec.describe()["fields"][name]
+            for (label, result), color in zip(results, COLORS):
+                k = int(np.argmin(np.abs(result.t - when)))
+                values, axes = result.space.values[name][k], result.space.grid.axes
+                if values.ndim == 2:
+                    values = values[len(values) // 2]
+                ax.plot(axes["x"], values, color=color, lw=1.8, label=label)
+            where = f", y = {axes['y'][len(axes['y']) // 2]:.3g}" if "y" in axes else ""
+            unit = f" ({info['unit']})" if info["unit"] else ""
+            ax.set(xlabel="x", ylabel=f"{info['label']}{unit} at t = {result.t[k]:.3g}{where}")
+        else:
+            key = (figure.get("series") or list(first.series))[0]
+            log = bool(figure.get("log"))
+            for (label, result), color in zip(results, COLORS):
+                upto = _upto(result, figure.get("t_max"))
+                values = result.series[key].values[:upto]
+                ax.plot(result.t[:upto], np.abs(values) if log else values, color=color, lw=1.8,
+                        label=label)
+            if log:
+                ax.set_yscale("log")
+            ax.set(xlabel=time_label(first), ylabel=y_label(first, [key])
+                   + (" (log scale)" if log else ""))
+        ax.set_title(title or "")
+        ax.legend(loc="best")
+        fig.savefig(out)
+        plt.close(fig)
+    _write_stamp(out, {"kind": "comparison", "systems": [
+        {"name": name} | result.stamp() for name, result in results]})
+    return out
+
+
 def profiles(result: Result, name: str, times: Sequence[float], out: Path, *,
              title: str | None = None, notes: Sequence[str] = (), force: bool = False) -> Path:
     """A solved field at several times: one line each in 1D, one map each in 2D."""

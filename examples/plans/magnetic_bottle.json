@@ -1,0 +1,328 @@
+{
+ "title": "How a magnetic bottle traps a charged particle",
+ "claim": "A charged particle spirals around the field lines, and the squeezed field at each end of the bottle pushes it back, so it bounces between the ends and cannot escape.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Charged particle in a magnetic bottle",
+  "params": {
+   "B0": {
+    "value": 1.0,
+    "unit": "T",
+    "description": "field strength at the middle of the bottle"
+   },
+   "qm": {
+    "value": 1.0,
+    "unit": "C/kg",
+    "description": "charge to mass ratio"
+   },
+   "L": {
+    "value": 5.0,
+    "unit": "m",
+    "description": "length scale over which the field doubles along the axis"
+   },
+   "vperp0": {
+    "value": 1.0,
+    "unit": "m/s",
+    "description": "initial speed around the axis"
+   },
+   "vpar0": {
+    "value": 1.0,
+    "unit": "m/s",
+    "description": "initial speed along the axis"
+   }
+  },
+  "state": {
+   "x": {
+    "initial": "vperp0/(qm*B0)",
+    "label": "x position",
+    "unit": "m"
+   },
+   "y": {
+    "initial": 0,
+    "label": "y position",
+    "unit": "m"
+   },
+   "z": {
+    "initial": 0,
+    "label": "position along the axis",
+    "unit": "m"
+   },
+   "vx": 0,
+   "vy": "-vperp0",
+   "vz": "vpar0"
+  },
+  "equations": {
+   "x": "vx",
+   "y": "vy",
+   "z": "vz",
+   "vx": "qm*B0*(vy*(1+z**2/L**2) + vz*y*z/L**2)",
+   "vy": "qm*B0*(-vz*x*z/L**2 - vx*(1+z**2/L**2))",
+   "vz": "qm*B0*z/L**2*(vy*x - vx*y)"
+  },
+  "derived": {
+   "KE": {
+    "expr": "0.5*(vx**2+vy**2+vz**2)",
+    "label": "kinetic energy per kg",
+    "unit": "J/kg"
+   },
+   "rho": {
+    "expr": "sqrt(x**2+y**2)",
+    "label": "distance from axis",
+    "unit": "m"
+   },
+   "Bfield": {
+    "expr": "B0*(1+z**2/L**2)",
+    "label": "axis field at the particle",
+    "unit": "T"
+   },
+   "mu": {
+    "expr": "((vx**2+vy**2+vz**2) - (B0*(-vx*x*z/L**2 - vy*y*z/L**2 + vz*(1+z**2/L**2)))**2/(B0**2*((x**2+y**2)*z**2/L**4 + (1+z**2/L**2)**2)))/(2*sqrt(B0**2*((x**2+y**2)*z**2/L**4 + (1+z**2/L**2)**2)))",
+    "label": "magnetic moment per kg",
+    "unit": "J/(kg*T)"
+   }
+  },
+  "quantities": {
+   "T_sim": {
+    "expr": "z",
+    "reduce": "period",
+    "unit": "s",
+    "description": "measured bounce period between the two ends"
+   },
+   "T_theory": {
+    "expr": "2*pi*L/vperp0",
+    "unit": "s",
+    "description": "bounce period from the trapping theory"
+   },
+   "z_max_sim": {
+    "expr": "z",
+    "reduce": "max",
+    "unit": "m",
+    "description": "farthest the particle gets along the axis"
+   },
+   "z_max_theory": {
+    "expr": "L*vpar0/vperp0",
+    "unit": "m",
+    "description": "mirror point predicted from the conserved magnetic moment"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "kinetic energy is conserved",
+     "expr": "KE",
+     "rtol": 1e-05
+    },
+    {
+     "name": "magnetic moment stays nearly constant",
+     "expr": "mu",
+     "rtol": 0.05
+    }
+   ],
+   "expect": [
+    {
+     "name": "bounce period matches 2 pi L / vperp0",
+     "value": "T_sim",
+     "equals": "T_theory",
+     "rtol": 0.05
+    },
+    {
+     "name": "mirror point matches L vpar0 / vperp0",
+     "value": "z_max_sim",
+     "equals": "z_max_theory",
+     "rtol": 0.05
+    }
+   ]
+  },
+  "t_end": 70,
+  "time_unit": "s"
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "floor",
+    "size": 6,
+    "z": -8
+   },
+   {
+    "type": "curve",
+    "s": [
+     -1,
+     1
+    ],
+    "x": "1.2*cos(0)/sqrt(1+(7*s)**2/L**2)",
+    "y": "1.2*sin(0)/sqrt(1+(7*s)**2/L**2)",
+    "z": "7*s",
+    "color": "grey"
+   },
+   {
+    "type": "curve",
+    "s": [
+     -1,
+     1
+    ],
+    "x": "1.2*cos(pi/2)/sqrt(1+(7*s)**2/L**2)",
+    "y": "1.2*sin(pi/2)/sqrt(1+(7*s)**2/L**2)",
+    "z": "7*s",
+    "color": "grey"
+   },
+   {
+    "type": "curve",
+    "s": [
+     -1,
+     1
+    ],
+    "x": "1.2*cos(pi)/sqrt(1+(7*s)**2/L**2)",
+    "y": "1.2*sin(pi)/sqrt(1+(7*s)**2/L**2)",
+    "z": "7*s",
+    "color": "grey"
+   },
+   {
+    "type": "curve",
+    "s": [
+     -1,
+     1
+    ],
+    "x": "1.2*cos(3*pi/2)/sqrt(1+(7*s)**2/L**2)",
+    "y": "1.2*sin(3*pi/2)/sqrt(1+(7*s)**2/L**2)",
+    "z": "7*s",
+    "color": "grey"
+   },
+   {
+    "type": "particle",
+    "at": [
+     0,
+     0,
+     0
+    ],
+    "color": "white",
+    "size": "s",
+    "label": "centre"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "x",
+     "y",
+     "z"
+    ],
+    "color": "orange",
+    "size": "m",
+    "label": "charge",
+    "trail": 8
+   },
+   {
+    "type": "text",
+    "at": [
+     0.03,
+     0.95
+    ],
+    "text": "height along axis {z:.2f} m"
+   },
+   {
+    "type": "text",
+    "at": [
+     0.03,
+     0.89
+    ],
+    "text": "axis field {Bfield:.2f} T"
+   }
+  ],
+  "camera": {
+   "azimuth": 35,
+   "elevation": 20
+  }
+ },
+ "answer": {
+  "text": "A charged particle in a magnetic field spirals around a field line instead of crossing it. In a magnetic bottle the field lines squeeze together near both ends, so the field is stronger there. That squeeze pushes the particle back toward the weaker middle, like a mirror. The particle slows along the axis, stops, and returns, bouncing about every {T_theory:.1f} s here. The magnetic force never speeds it up or slows it down overall, so it only turns the motion around.",
+  "equation": "F_z = -\\mu \\frac{dB}{dz}, \\quad \\mu = \\frac{m v_\\perp^2}{2B}",
+  "numbers": [
+   "T_sim",
+   "T_theory",
+   "z_max_sim",
+   "z_max_theory"
+  ]
+ },
+ "figure": {
+  "series": [
+   "z",
+   "rho"
+  ],
+  "t_max": 70,
+  "notes": [
+   "bounce period {T_sim:.1f} s",
+   "turns around at {z_max_sim:.1f} m"
+  ],
+  "log": false
+ },
+ "gif": {
+  "t_max": 35,
+  "speed": 3
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 40,
+   "speed": 4,
+   "caption": "The charge spirals along the field and turns back at each end."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "How can a magnetic field trap a particle?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 40,
+   "speed": 4,
+   "caption": "It spirals along the field and bounces back at both ends."
+  },
+  {
+   "kind": "headline",
+   "text": "The field is stronger where lines squeeze together."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "F_z",
+    "=",
+    "-",
+    "\\mu",
+    "\\frac{dB}{dz}"
+   ],
+   "highlight": [
+    2,
+    3,
+    4
+   ],
+   "caption": "A stronger field ahead pushes the particle back."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "z",
+    "rho"
+   ],
+   "t_max": 70,
+   "marks": [
+    {
+     "t": "{T_theory}",
+     "label": "one bounce cycle = {T_theory:.1f} s"
+    }
+   ],
+   "caption": "Height swings back and forth while the spiral stays narrow.",
+   "duration": 8,
+   "log": false
+  },
+  {
+   "kind": "value",
+   "text": "The farthest it reaches is {z_max_sim:.1f} m from the centre",
+   "caption": "Faster sideways motion means an earlier turn-around."
+  },
+  {
+   "kind": "headline",
+   "text": "Stronger ends reflect the particle, so it stays trapped."
+  }
+ ]
+}
