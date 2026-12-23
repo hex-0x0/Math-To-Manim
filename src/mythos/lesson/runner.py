@@ -10,6 +10,7 @@ Files in the run directory:
     question.txt      what the learner asked
     plan.raw.txt      the model's reply (plan.retry.raw.txt if it was sent back once)
     plan.json         the plan as written (placeholders intact)
+    plan.failed.json  the first plan, if its physics failed and the model corrected it once
     checks.json       the physics checks and quantities (phy provenance stamp)
     data.npz          the model's arrays
     lesson.json       the plan with every number filled in
@@ -67,7 +68,11 @@ class Explainer(Scene):
 
 
 class PhysicsCheckFailed(RuntimeError):
-    pass
+    """The physics ran and failed; ``problems`` names each failure."""
+
+    def __init__(self, message: str, problems: list[str]):
+        super().__init__(message)
+        self.problems = problems
 
 
 def _log(message: str) -> None:
@@ -125,29 +130,89 @@ class AskRunner:
     def ask(self, question: str, *, to: str = "text", quality: str = "l",
             plan: dict | None = None) -> tuple[Path, dict]:
         """Plan (one model call, or ``plan`` as given), check the physics, render up to ``to``."""
+        catalog, metas = model_catalog()
+        prompt = plan_mod.planner_prompt(question, catalog)
+        return self._start(question, prompt, metas, to, quality, plan=plan)
+
+    def change(self, run_dir: Path, *, params: dict[str, float] | None = None,
+               request: str | None = None, to: str | None = None,
+               quality: str = "l") -> tuple[Path, dict]:
+        """A new run from a saved one: other parameter values, or a change in words.
+
+        New values alone need no model call, unless the physics checks fail
+        with them; a request in words takes one call. Renders to the level the
+        saved run had reached unless ``to`` is given.
+        """
+        run_dir = Path(run_dir)
+        old = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        question = old["question"]
+        catalog, metas = model_catalog()
+        prompt = plan_mod.planner_prompt(question, catalog)
+        if params:
+            plan = plan_mod.with_params(plan, params)
+            listed = ", ".join(f"{k} = {v:g}" for k, v in params.items())
+            prompt += f"\nUse these parameter values, chosen by the learner: {listed}\n"
+        if request:
+            prompt = plan_mod.change_prompt(prompt, plan, request)
+        target = to or max(old.get("outputs") or ["text"], key=LEVELS.index)
+        return self._start(question, prompt, metas, target, quality,
+                           plan=None if request else plan, repair=True,
+                           extra={"changed_from": run_dir.name, "changed_params": params or {},
+                                  "change_request": request})
+
+    def _start(self, question: str, prompt: str, metas: dict, to: str, quality: str, *,
+               plan: dict | None, repair: bool | None = None,
+               extra: dict | None = None) -> tuple[Path, dict]:
+        """A new run directory, planned (unless ``plan`` is given) and rendered up to ``to``.
+
+        With ``repair`` (default: when the model wrote the plan), a plan whose
+        physics fails its checks goes back to the model once.
+        """
+        if to not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}")
+        repair = plan is None if repair is None else repair
         run_dir = create_run_dir(self.runs_dir, question)
         (run_dir / "question.txt").write_text(question, encoding="utf-8")
-        manifest = {"run_id": run_dir.name, "question": question, "model": self.model,
+        manifest = {"run_id": run_dir.name, "question": question,
+                    "model": self.model if plan is None else None,
                     "created_utc": datetime.now(timezone.utc).isoformat(),
-                    "steps": [], "outputs": {}, "skipped": []}
+                    "steps": [], "outputs": {}, "skipped": []} | (extra or {})
         self._save(run_dir, manifest)
-        catalog, metas = model_catalog()
+
+        def save_plan(chosen: dict) -> None:
+            (run_dir / "plan.json").write_text(json.dumps(chosen, indent=1), encoding="utf-8")
 
         def work():
-            started = time.time()
-            if plan is None:
-                chosen = self._plan(run_dir, question, catalog, metas)
+            chosen = plan
+            if chosen is None:
+                started = time.time()
+                self.log("planning (one model call, usually 20-80 s)")
+                chosen = self._plan(run_dir, prompt, metas)
                 self._step(run_dir, manifest, "plan", started)
             else:
-                chosen = plan
-                manifest["model"] = None
-                problems = plan_mod.validate(chosen, metas.get(chosen.get("model") or ""))
+                problems = self._problems(chosen, metas)
                 if problems:
                     raise ValueError("the given plan is invalid:\n- " + "\n- ".join(problems))
-            (run_dir / "plan.json").write_text(json.dumps(chosen, indent=1), encoding="utf-8")
-            self.log(f"plan: model {chosen.get('model')!r}, "
-                     f"{len(chosen.get('beats') or [])} explainer beats")
-            self._climb(run_dir, manifest, chosen, metas, to, quality)
+            save_plan(chosen)
+            try:
+                physics = self._physics(run_dir, manifest, chosen, metas)
+            except PhysicsCheckFailed as exc:
+                if not repair:
+                    raise
+                self.log("the physics checks failed, sending the plan back once:\n"
+                         + "\n".join(f"      {p}" for p in exc.problems))
+                started = time.time()
+                manifest["repaired"] = exc.problems
+                manifest["model"] = self.model
+                (run_dir / "plan.failed.json").write_text(json.dumps(chosen, indent=1),
+                                                          encoding="utf-8")
+                chosen = self._plan(run_dir, plan_mod.retry_prompt(prompt, chosen, exc.problems),
+                                    metas, name="plan.repair")
+                self._step(run_dir, manifest, "repair", started)
+                save_plan(chosen)
+                physics = self._physics(run_dir, manifest, chosen, metas)
+            self._climb(run_dir, manifest, physics, to, quality)
 
         return run_dir, self._guard(run_dir, manifest, work)
 
@@ -163,8 +228,14 @@ class AskRunner:
             self.log("this run already has every level")
             return manifest
         _, metas = model_catalog()
-        return self._guard(run_dir, manifest,
-                           lambda: self._climb(run_dir, manifest, plan, metas, target, quality))
+        if target not in LEVELS:
+            raise ValueError(f"level must be one of {LEVELS}")
+
+        def work():
+            physics = self._physics(run_dir, manifest, plan, metas)
+            self._climb(run_dir, manifest, physics, target, quality)
+
+        return self._guard(run_dir, manifest, work)
 
     # ------------------------------------------------------------------ #
 
@@ -181,11 +252,9 @@ class AskRunner:
         self._save(run_dir, manifest)
         return manifest
 
-    def _climb(self, run_dir: Path, manifest: dict, plan: dict, metas: dict, to: str,
+    def _climb(self, run_dir: Path, manifest: dict, physics: tuple, to: str,
                quality: str) -> None:
-        if to not in LEVELS:
-            raise ValueError(f"level must be one of {LEVELS}")
-        result, lesson, scene = self._physics(run_dir, manifest, plan, metas)
+        result, lesson, scene = physics
         for level in LEVELS[:LEVELS.index(to) + 1]:
             out = run_dir / OUTPUTS[level]
             if level in manifest["outputs"] and out.exists():
@@ -197,7 +266,7 @@ class AskRunner:
                 continue
             started = time.time()
             self.log(f"{level}: rendering")
-            self._render(level, run_dir, lesson, result, scene, quality)
+            self._render(level, run_dir, lesson, result, scene, quality, manifest)
             manifest["outputs"][level] = str(out)
             self._step(run_dir, manifest, level, started)
         manifest["level"] = max((lv for lv in manifest["outputs"]), key=LEVELS.index,
@@ -225,18 +294,25 @@ class AskRunner:
                 from phy.sim import SimSpec
                 from phy.sim import run as run_sim
 
-                result = run_sim(SimSpec.from_dict(plan["sim"]))
+                try:
+                    result = run_sim(SimSpec.from_dict(plan["sim"]))
+                except (ArithmeticError, TypeError, ValueError) as exc:
+                    problem = f"the simulation could not run: {type(exc).__name__}: {exc}"
+                    raise PhysicsCheckFailed(problem, [problem]) from exc
                 meta = result.spec.describe() | {"has_scene": True}
                 look = plan["scene"]
             (run_dir / "checks.json").write_text(
                 json.dumps(result.stamp(), indent=1, default=float), encoding="utf-8")
             if not result.verified:
                 raise PhysicsCheckFailed("physics checks failed; not rendering:\n"
-                                         + report(result.checks))
+                                         + report(result.checks),
+                                         [f"{c.name}: {c.detail}" for c in result.checks
+                                          if not c.passed])
             arrays = {k: s.values for k, s in result.series.items()}
             if look:
                 env = {"t": result.t} | arrays | result.params
-                scene = phy_scene.evaluate(look, env, len(result.t))
+                scene = phy_scene.evaluate(look, env, len(result.t),
+                                           getattr(result, "space", None))
                 meta["scene"] = scene[0]
                 arrays |= {f"scene.{k}": v for k, v in scene[1].items()}
             np.savez_compressed(run_dir / "data.npz", t=result.t, **arrays)
@@ -249,10 +325,10 @@ class AskRunner:
         return result, lesson, scene
 
     def _render(self, level: str, run_dir: Path, lesson: dict, result, scene,
-                quality: str) -> None:
+                quality: str, manifest: dict) -> None:
         out = run_dir / OUTPUTS[level]
         if level == "text":
-            out.write_text(answer_markdown(lesson, result), encoding="utf-8")
+            out.write_text(answer_markdown(lesson, result, manifest), encoding="utf-8")
             return
 
         from phy import render as phy_render
@@ -266,6 +342,9 @@ class AskRunner:
                                  lo=lo, hi=hi, params=spec.get("params") or {},
                                  title=spec.get("title") or title,
                                  x_label=spec.get("x_label"), y_label=spec.get("y_label"))
+            elif spec.get("field"):
+                phy_render.profiles(result, spec["field"], spec["times"], out, title=title,
+                                    notes=spec.get("notes") or ())
             else:
                 phy_render.plot(result, spec["series"], out, title=title,
                                 notes=spec.get("notes") or (), t_max=spec.get("t_max"),
@@ -300,22 +379,24 @@ class AskRunner:
 
     # ------------------------------------------------------------------ #
 
-    def _plan(self, run_dir: Path, question: str, catalog: str, metas: dict) -> dict:
-        prompt = plan_mod.planner_prompt(question, catalog)
+    @staticmethod
+    def _problems(plan: dict, metas: dict) -> list[str]:
+        name = plan.get("model") if isinstance(plan, dict) else None
+        return plan_mod.validate(plan, metas.get(name or ""))
+
+    def _plan(self, run_dir: Path, prompt: str, metas: dict, name: str = "plan") -> dict:
+        """A valid plan from the model; one that breaks the format goes back once."""
         raw = self._call(prompt)
-        (run_dir / "plan.raw.txt").write_text(raw, encoding="utf-8")
+        (run_dir / f"{name}.raw.txt").write_text(raw, encoding="utf-8")
         plan = extract_json_object(raw)
-        problems = plan_mod.validate(plan, metas.get(plan.get("model") or ""))
+        problems = self._problems(plan, metas)
         if not problems:
             return plan
         self.log("plan rejected, sending it back once: " + "; ".join(problems)[:300])
-        retry = (f"{prompt}\nYOUR PREVIOUS PLAN:\n{json.dumps(plan)}\n\n"
-                 "IT WAS REJECTED FOR:\n- " + "\n- ".join(problems)
-                 + "\nReturn a corrected plan (the whole JSON object).")
-        raw = self._call(retry)
-        (run_dir / "plan.retry.raw.txt").write_text(raw, encoding="utf-8")
+        raw = self._call(plan_mod.retry_prompt(prompt, plan, problems))
+        (run_dir / f"{name}.retry.raw.txt").write_text(raw, encoding="utf-8")
         plan = extract_json_object(raw)
-        problems = plan_mod.validate(plan, metas.get(plan.get("model") or ""))
+        problems = self._problems(plan, metas)
         if problems:
             raise ValueError("plan rejected twice:\n- " + "\n- ".join(problems))
         return plan
@@ -338,7 +419,7 @@ def _number(value: float, unit: str) -> str:
     return f"{value:.4g}{unit}"
 
 
-def answer_markdown(lesson: dict, result) -> str:
+def answer_markdown(lesson: dict, result, manifest: dict | None = None) -> str:
     """Level 1: the answer, the key equation, the numbers and whether they were checked."""
     answer = lesson["answer"]
     parts = [f"# {lesson.get('title') or 'Answer'}", "", answer["text"].strip(), ""]
@@ -367,4 +448,12 @@ def answer_markdown(lesson: dict, result) -> str:
     else:
         parts.append("**Unchecked:** no physics model fits this question, so nothing here "
                      "was computed or checked.")
+    manifest = manifest or {}
+    if manifest.get("changed_params") and not manifest.get("model"):
+        listed = ", ".join(f"`{k}` = {v:g}" for k, v in manifest["changed_params"].items())
+        parts += ["", f"**What if:** {listed}. Every number above is recomputed, but the wording "
+                      "was written for the original values."]
+    if manifest.get("repaired"):
+        parts += ["", "**Corrected once:** the first plan failed these checks and was rewritten "
+                      "(see `plan.failed.json`): " + "; ".join(manifest["repaired"]) + "."]
     return "\n".join(parts) + "\n"

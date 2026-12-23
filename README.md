@@ -3,13 +3,14 @@
 Ask a question about a physics or math idea and get the answer at the level you
 need: a few sentences, a plot, a GIF, a short video or a full explainer. From the
 GIF up you watch a **simulated instance** of the system: the pendulum swinging,
-two gas parcels on a turning disk pulling apart. Every frame is drawn from
+two gas parcels on a turning disk pulling apart, ripples from two slits
+interfering. Every frame is drawn from
 solved equations, not animated by hand. Claude plans it through the `claude`
 command-line tool and your existing Claude login.
 
 | Command | What you get | Model calls | Typical time |
 |---|---|---|---|
-| `m2m ask "…"` | A text answer, then each higher level on request with `m2m more` | 1 | 20–80 s for text |
+| `m2m "…"` | A text answer, then each higher level when you ask for it | 1, plus 1 if the plan needs a correction | 20–80 s for text |
 | `m2m run "…"` | A long cinematic 3D film from the original six-stage Mythos chain. Good for the occasional showpiece. | 8 or more | 30 min or more |
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-34d399.svg)](LICENSE)
@@ -50,11 +51,34 @@ claude /login
 ## Ask (recommended)
 
 ```bash
-.venv/bin/m2m ask "Why does a swinging pendulum slow down and stop?"
+.venv/bin/m2m "Why does a swinging pendulum slow down and stop?"
+```
+
+You get the text, then a prompt that takes you as far as you want:
+
+```
+[Enter = plot | gif | video | explainer | zeta=<value> | describe a change | q]
+>
+```
+
+Press Enter for the next level, type a level to jump to it, type `zeta=0.3` to
+try another value, or say what you want different ("show two pendulums").
+
+The same steps as single commands, for scripts or for picking up a run later:
+
+```bash
+.venv/bin/m2m "…" --to gif           # straight to a level, no prompt
 .venv/bin/m2m more                   # the next level for the last run
 .venv/bin/m2m more --to explainer    # every level up to the explainer
-.venv/bin/m2m ask "…" --to gif       # straight to a level
+.venv/bin/m2m change zeta=0.3        # what if? A new run, no model call
+.venv/bin/m2m change "make the barrier twice as wide"   # revise it, one model call
+.venv/bin/m2m runs                   # list your runs
 ```
+
+`change` never touches the run it starts from. With new values, every number is
+recomputed and the checks run again; the wording stays, and `answer.md` says
+so. If the checks fail with the new values, the plan goes to the model once to
+be corrected.
 
 ### Levels
 
@@ -100,12 +124,22 @@ and runs the checks:
 - every measured quantity is a finite number (a "period" from a run too short
   to oscillate twice blocks the render instead of printing "nan");
 - declared invariants, such as energy, stay constant;
+- fields are solved again on half the grid and must barely change;
 - measured quantities match theory, e.g. the growth rate fitted from the run
   equals the dispersion relation's 0.75 Ω. The spec must include at least one
-  such check.
+  check of this kind or an invariant, and its tolerance is capped (10% for
+  theory, 5% for invariants) so a check cannot be made meaningless.
+
+**Waves, heat and wave functions** are fields on a grid. The spec gives
+`grid`, `fields` and their equations, e.g. `"v": "c**2*u_xx"`, in one or two
+dimensions with fixed, free or periodic edges. `derived` turns a field into a
+series: an integral, a maximum, or its value at a point. See
+[`two_slits.json`](examples/plans/two_slits.json) (2D) and
+[`quantum_tunnelling.json`](examples/plans/quantum_tunnelling.json) (1D).
 
 Scene items are particles (with trails), rods, springs, arrows, circles,
-turning disks, anchors and live text. Their positions are expressions of the
+turning disks, anchors, live text, curves (a string, a wave) and heatmaps (a
+field as colour). Their positions are expressions of the
 simulated state, so the GIF (matplotlib) and the video and explainer (Manim)
 draw every frame from the same solved arrays.
 
@@ -119,7 +153,9 @@ draw every frame from the same solved arrays.
    does not exist, writes an expression outside the allow-list, mixes units on
    one axis, or runs too long.
 2. **Physics.** The model or simulation runs and all of its checks must pass.
-   **If any check fails, nothing is rendered.**
+   If one fails, the plan goes back to the model once with the failures, and
+   `answer.md` says it was corrected. **If a check still fails, nothing is
+   rendered.**
 3. **Fill.** The placeholders are filled from the computed quantities.
 4. **Render** each level up to the one asked for. No model-written code runs.
 
@@ -138,12 +174,13 @@ draw every frame from the same solved arrays.
 
 | Flag | Meaning |
 |---|---|
-| `--to LEVEL` | `ask`: highest level to make now (default `text`). `more`: level to reach (default the next one) |
+| `--to LEVEL` | `ask`: highest level to make now (default `text`, then the prompt). `more`: level to reach (default the next one). `change`: default the level the original reached |
 | `-q l\|m\|h\|p\|k` | Manim quality for video and explainer: 480p15 (default), 720p30, 1080p60, 1440p60, 4K |
 | `--model ID` | Model for the planning call (default `claude-sonnet-5-5`; `claude-opus-5-5` for harder questions) |
 | `--plan-file plan.json` | Skip the model and use your own plan; see [`examples/plans/damped_pendulum.json`](examples/plans/damped_pendulum.json) |
 
-`more` takes a run id, a path or `last` (the default).
+`more` takes a run id, a path or `last` (the default); `change` takes the same
+after `--run`.
 
 ### What a run leaves behind
 
@@ -152,6 +189,7 @@ runs/ask/<timestamp>-<slug>/
   question.txt      what you asked
   plan.raw.txt      Claude's reply (plan.retry.raw.txt if it was sent back)
   plan.json         the plan, placeholders intact
+  plan.failed.json  the first plan, if its physics failed and it was corrected
   checks.json       every physics check, the quantities, params and a code hash
   data.npz          the model's arrays
   lesson.json       the plan with all numbers filled in
@@ -208,7 +246,7 @@ to checking and rendering.
 
 | Command | Purpose |
 |---|---|
-| `m2m runs` | List film runs, newest first |
+| `m2m runs --film` | List film runs, newest first |
 | `m2m gif <run-id or .mp4>` | Palette-optimised GIF |
 | `m2m run "…" --offline --render` | Fixed rehearsal scene with no model calls, to test the toolchain |
 | `m2m run "…" --companions paper,lean` | Also write a LaTeX paper and a Lean file ([docs](docs/MYTHOS_COMPANIONS.md)) |

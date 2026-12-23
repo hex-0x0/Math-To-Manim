@@ -85,7 +85,7 @@ def _downsample(t: np.ndarray, *ys: np.ndarray, upto: float | None = None):
 
 
 def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height: float,
-          log: bool = False) -> VGroup:
+          log: bool = False, time_unit: str = "s") -> VGroup:
     """Axes over time.
 
     With ``log``, lo and hi are whole decades and the data are plotted as
@@ -113,7 +113,7 @@ def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height
         axes.y_axis.add_labels({k: MathTex(f"10^{{{int(k + decade)}}}", font_size=26,
                                            color=MUTED)
                                 for k in np.arange(lo, hi + 0.5, y_step)})
-    x_label = Text("time (s)", font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
+    x_label = Text(f"time ({time_unit})" if time_unit else "time", font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
     # Left-aligned at the axis, so a long name runs into the plot, not off the frame.
     y_lab = Text(y_label, font_size=20, color=MUTED).next_to(axes.y_axis, UP, buff=0.15)
     y_lab.align_to(axes.y_axis, LEFT)
@@ -235,7 +235,8 @@ def plot(scene: Scene, cap: Captions, beat: dict, data, meta):
               and meta["series"][k]["unit"] == "rad"]
     if mirror:
         lo = min(lo, -hi)
-    group = _axes(t_max, lo, hi, unit, width=11.5, height=5.0, log=log).shift(UP * 0.35)
+    group = _axes(t_max, lo, hi, unit, width=11.5, height=5.0, log=log,
+                  time_unit=meta.get("time_unit", "s")).shift(UP * 0.35)
     axes = group[0]
     scene.play(FadeIn(group), run_time=0.6)
     cap.set(beat.get("caption"))
@@ -322,11 +323,41 @@ def _scene_arrays(data, i: int, key: str):
     return data[f"scene.{i}.{key}"]
 
 
+#: Dark-centred version of the signed map, so "zero" is not a glaring white sheet.
+_MAPS_ON_DARK = {"diverging": "berlin", "sequential": "inferno"}
+
+
+def _heatmap(item: dict, values: np.ndarray, t_all: np.ndarray, clock, m, scale: float):
+    """A field as a coloured image that follows the clock."""
+    import matplotlib
+    from manim import RESAMPLING_ALGORITHMS, ImageMobject
+
+    from phy.scene import sample
+
+    cmap = matplotlib.colormaps[_MAPS_ON_DARK[item["map"]]]
+    lo, hi = item["range"]
+
+    def pixels():
+        frame = sample(values, t_all, clock.get_value())[::-1]  # image rows run downwards
+        return cmap(np.clip((frame - lo) / (hi - lo), 0, 1), bytes=True)
+
+    x0, x1, y0, y1 = item["extent"]
+    image = ImageMobject(pixels())
+    image.set_resampling_algorithm(RESAMPLING_ALGORITHMS["bilinear"])
+    image.stretch_to_fit_width((x1 - x0) * scale).stretch_to_fit_height((y1 - y0) * scale)
+    image.move_to(m(((x0 + x1) / 2, (y0 + y1) / 2)))
+
+    def follow(mob):
+        mob.pixel_array = pixels()
+
+    return image.add_updater(follow)
+
+
 def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
     """The simulated system moving: every frame is drawn from the solved arrays."""
     from manim import Arrow, Circle, VMobject
 
-    from phy.scene import TYPES, frame_times, spring_points
+    from phy.scene import TYPES, frame_times, sample, spring_points
 
     look = meta["scene"]
     t_all = data["t"]
@@ -356,9 +387,12 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
 
     def make(i, item):
         kind, c = item["type"], colour(item)
+        if kind == "heatmap":
+            return _heatmap(item, _scene_arrays(data, i, "value"), t_all, clock, m, scale)
         if kind == "particle":
             # Text is slow to build, so make the label once and only move copies of it.
-            tag = Text(item["label"], font_size=20, color=c) if item.get("label") else None
+            tag = (Text(item["label"], font_size=20, color=c).set_stroke(BG, 4, background=True)
+                   if item.get("label") else None)
 
             def draw():
                 p = m(P(i, "at"))
@@ -409,6 +443,15 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
                         parts.append(Line(ctr, ctr + r * np.array([np.cos(a), np.sin(a), 0]),
                                           color=c, stroke_width=2, stroke_opacity=0.6))
                 return VGroup(*parts)
+        elif kind == "curve":
+            step = max(1, _scene_arrays(data, i, "x").shape[1] // 400)
+
+            def draw():
+                now = clock.get_value()
+                xs = sample(_scene_arrays(data, i, "x"), t_all, now)[::step]
+                ys = sample(_scene_arrays(data, i, "y"), t_all, now)[::step]
+                return VMobject(stroke_color=c, stroke_width=4).set_points_as_corners(
+                    [m((x, y)) for x, y in zip(xs, ys)])
         elif kind == "anchor":
             def draw():
                 p = m(P(i, "at"))
@@ -421,13 +464,14 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
                 k = int(np.clip(np.searchsorted(t_all, clock.get_value()), 0, len(t_all) - 1))
                 text = str(strings[k])
                 if text not in cache:
-                    cache[text] = Text(text, font_size=22, color=c)
+                    cache[text] = Text(text, font_size=22, color=c).set_stroke(
+                        BG, 4, background=True)
                 return cache[text].copy().move_to(m(P(i, "at")), aligned_edge=LEFT)
         assert kind in TYPES
         return always_redraw(draw)
 
     mobs = [make(i, item) for i, item in enumerate(look["items"])]
-    from manim import DecimalNumber
+    from manim import DecimalNumber, Group
 
     stamp = VGroup(Text("t =", font_size=22, color=MUTED),
                    DecimalNumber(0, num_decimal_places=1, font_size=34, color=MUTED))  # matches Text 22
@@ -439,7 +483,7 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
     scene.wait(beat.get("hold", 1.0))
     for mob in mobs + [stamp]:
         mob.clear_updaters()
-    scene.play(FadeOut(VGroup(*mobs, stamp)), run_time=0.5)
+    scene.play(FadeOut(Group(*mobs, stamp)), run_time=0.5)
 
 
 BEATS = {"headline": headline, "equation": equation, "value": value, "plot": plot, "rig": rig,
@@ -456,6 +500,7 @@ def run_lesson(scene: Scene, folder: Path, key: str = "beats") -> None:
     cap = Captions(scene)
     for i, beat in enumerate(lesson[key]):
         scene.next_section(f"beat_{i:02d}_{beat['kind']}")
+        cap.clear()  # a caption belongs to its own beat
         BEATS[beat["kind"]](scene, cap, beat, data, meta)
     cap.clear()
     scene.wait(0.5)

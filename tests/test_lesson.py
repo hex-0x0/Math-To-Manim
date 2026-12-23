@@ -316,3 +316,212 @@ def test_chaos_passes_when_convergence_is_limited_to_early_times():
     result = run(limited)
     assert result.verified, [c for c in result.checks if not c.passed]
     assert result.series["a"].label == "upper angle" and result.series["a"].unit == "rad"
+
+
+# --------------------------------------------------------------------- #
+# Fields: waves and heat on a grid                                      #
+# --------------------------------------------------------------------- #
+
+PULSE = {
+    "title": "A pulse on a string",
+    "params": {"c": {"value": 1.0, "unit": "m/s"}, "w": 0.6},
+    "grid": {"x": [0, 10], "points": 201},
+    "fields": {"u": {"initial": "exp(-((x-3)/w)**2)", "label": "height", "unit": "m"},
+               "v": "2*c*(x-3)/w**2*exp(-((x-3)/w)**2)"},
+    "equations": {"u": "v", "v": "c**2*u_xx"},
+    "derived": {"E": {"expr": "(v**2 + c**2*u_x**2)/2", "over": "integral"},
+                "peak": {"expr": "u", "over": "argmax"}, "mid": {"expr": "u", "at": [5]}},
+    "quantities": {"speed": {"expr": "peak", "reduce": "slope"}},
+    "checks": {"invariants": [{"expr": "E", "rtol": 0.01}],
+               "expect": [{"name": "speed is c", "value": "speed", "equals": "c", "rtol": 0.02}]},
+    "t_end": 4,
+}
+PULSE_PLAN = {
+    **SIM_PLAN, "title": "Pulse", "sim": PULSE,
+    "scene": {"items": [{"type": "curve", "x": "x", "y": "u"},
+                        {"type": "curve", "s": [-1, 1], "x": 0, "y": "s"},
+                        {"type": "heatmap", "value": "u", "y": [-2, -1.5]}]},
+    "answer": {"text": "It moves at {speed:.2f} m/s.", "numbers": ["speed"]},
+    "figure": {"field": "u", "times": [0, 2, 4]},
+}
+
+
+def test_a_pulse_moves_at_the_wave_speed_and_renders(tmp_path):
+    import numpy as np
+
+    assert plan_mod.validate(PULSE_PLAN, None) == []
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("pulse", plan=PULSE_PLAN, to="gif")
+    assert "moves at 1.00 m/s" in (run_dir / "answer.md").read_text()
+    assert json.loads((run_dir / "figure.json").read_text())["kind"] == "profiles"
+    data = np.load(run_dir / "data.npz")
+    assert data["scene.0.y"].shape == (600, 201) and data["scene.2.value"].shape == (600, 1, 201)
+
+
+@pytest.mark.parametrize("boundary, start, rate", [
+    ("fixed", "sin(pi*x)", "-D*pi**2"), ("free", "cos(pi*x)", "-D*pi**2"),
+    ("periodic", "cos(2*pi*x)", "-4*D*pi**2")])
+def test_heat_modes_decay_at_the_exact_rate(boundary, start, rate):
+    from phy.sim import run
+
+    result = run({"params": {"D": 0.1}, "grid": {"x": [0, 1], "points": 101, "boundary": boundary},
+                  "fields": {"T": start}, "equations": {"T": "D*T_xx"},
+                  "derived": {"probe": {"expr": "T", "at": [0.3]}},
+                  "quantities": {"rate": {"expr": "probe", "reduce": "growth"}},
+                  "checks": {"expect": [{"value": "rate", "equals": rate, "rtol": 0.001}]},
+                  "t_end": 1})
+    assert result.verified, [c for c in result.checks if not c.passed]
+
+
+def test_two_dimensions_keep_the_axes_straight():
+    """A 2D mode with different x and y wavenumbers decays at the sum of their rates."""
+    from phy.sim import run
+
+    result = run({"params": {"D": 0.1}, "grid": {"x": [0, 1], "y": [0, 2], "points": 61},
+                  "fields": {"T": "sin(2*pi*x)*sin(pi*y/2)"}, "equations": {"T": "D*(T_xx + T_yy)"},
+                  "derived": {"probe": {"expr": "T", "at": [0.25, 1.0]}},
+                  "quantities": {"rate": {"expr": "probe", "reduce": "growth"},
+                                 "start": {"expr": "probe", "reduce": "initial"}},
+                  "checks": {"expect": [
+                      {"value": "rate", "equals": "-D*pi**2*(4 + 1/4)", "rtol": 0.001},
+                      {"value": "start", "equals": "1", "rtol": 0.01}]},
+                  "t_end": 0.5})
+    assert result.verified, [c for c in result.checks if not c.passed]
+
+
+def test_an_unresolved_field_fails_the_grid_check():
+    from phy.sim import run
+
+    result = run({**PULSE, "params": {"c": 1.0, "w": 0.1}, "grid": {"x": [0, 10], "points": 61}})
+    assert any("grid" in c.name and not c.passed for c in result.checks)
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"grid": None}, "sim.grid must give"),
+    ({"grid": {"x": [0, 1], "points": 5000}}, "whole number"),
+    ({"grid": {"x": [0, 1], "boundary": "open"}}, "boundary must be"),
+    ({"equations": {"u": "v"}}, "d/dt for exactly"),
+    ({"derived": {"E": {"expr": "u", "over": "sum"}}}, "over must be"),
+    ({"derived": {"E": {"expr": "u"}}}, "unknown name"),
+    ({"checks": {"expect": [{"value": "speed", "equals": "speed"}]}}, "compared with itself"),
+    ({"checks": {"expect": [{"value": "speed", "equals": "c", "rtol": 0.9}]}}, "rtol must be"),
+])
+def test_bad_fields_are_named(change, problem):
+    from phy.sim import check_spec
+
+    errors = check_spec({**PULSE, **change})
+    assert any(problem in e for e in errors), errors
+
+
+def test_a_quantity_may_use_the_ones_above_it():
+    from phy.sim import check_spec, run
+
+    more = {**SPRING["quantities"], "ratio": {"expr": "T_sim/T_theory"}}
+    assert run({**SPRING, "quantities": more}).quantities["ratio"].value == pytest.approx(1, rel=1e-3)
+    assert check_spec({**SPRING, "quantities": {"a": "b", "b": 1}, "checks": {
+        "invariants": SPRING["checks"]["invariants"]}})
+
+
+@pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling",
+                                  "magnetorotational_instability"])
+def test_example_simulations_still_pass(name):
+    from phy.sim import run
+
+    plan = json.loads((EXAMPLE.parent / f"{name}.json").read_text())
+    assert plan_mod.validate(plan, None) == []
+    result = run(plan["sim"])
+    assert result.verified, [c for c in result.checks if not c.passed]
+
+
+def test_max_and_min_work_on_arrays():
+    import numpy as np
+
+    from phy.sim import compile_expr
+
+    fn, used = compile_expr("Max(x, 0) + Min(x, a)", {"x", "a"})
+    assert used == ["a", "x"]
+    assert np.allclose(fn(1.0, np.array([-2.0, 3.0])), [-2.0, 4.0])
+
+
+# --------------------------------------------------------------------- #
+# Repair, change and the command line                                   #
+# --------------------------------------------------------------------- #
+
+WRONG_PLAN = {**SIM_PLAN, "sim": {**SPRING, "quantities": {
+    **SPRING["quantities"], "T_theory": {"expr": "pi*sqrt(m/k)", "unit": "s"}}}}
+
+
+def test_failed_physics_goes_back_to_the_model_once(tmp_path):
+    runner, prompts = _runner(tmp_path, [json.dumps(WRONG_PLAN), json.dumps(SIM_PLAN)])
+    run_dir, manifest = runner.ask("spring")
+    assert len(prompts) == 2 and "period matches: got" in prompts[1]
+    assert manifest["repaired"] and (run_dir / "plan.failed.json").exists()
+    assert "**Corrected once:**" in (run_dir / "answer.md").read_text()
+
+
+def test_physics_that_fails_twice_renders_nothing(tmp_path):
+    from mythos.lesson.runner import PhysicsCheckFailed
+
+    runner, prompts = _runner(tmp_path, [json.dumps(WRONG_PLAN)] * 2)
+    with pytest.raises(PhysicsCheckFailed):
+        runner.ask("spring")
+    assert len(prompts) == 2 and not list(tmp_path.glob("*/answer.md"))
+
+
+def test_changing_a_parameter_needs_no_model_call(tmp_path):
+    runner, prompts = _runner(tmp_path, [])
+    first, _ = runner.ask("spring", plan=SIM_PLAN, to="plot")
+    second, manifest = runner.change(first, params={"k": 2.0})
+    assert not prompts and second != first and list(manifest["outputs"]) == ["text", "plot"]
+    answer = (second / "answer.md").read_text()
+    assert "The period is 4.443 s" in answer and "**What if:** `k` = 2" in answer
+    assert "3.142" in (first / "answer.md").read_text()  # the original is untouched
+    with pytest.raises(ValueError, match="no parameter zz"):
+        runner.change(first, params={"zz": 1})
+
+
+def test_changing_a_model_parameter(tmp_path):
+    runner, prompts = _runner(tmp_path, [])
+    first, _ = runner.ask("q", plan=GOOD)
+    second, _ = runner.change(first, params={"zeta": 0.2})
+    assert json.loads((second / "plan.json").read_text())["params"] == {"zeta": 0.2}
+
+
+def test_a_change_in_words_revises_the_plan(tmp_path):
+    runner, prompts = _runner(tmp_path, [json.dumps(SIM_PLAN)])
+    first, _ = runner.ask("spring", plan=SIM_PLAN)
+    _, manifest = runner.change(first, request="make the spring softer")
+    assert len(prompts) == 1 and "make the spring softer" in prompts[0]
+    assert "YOU ALREADY MADE THIS PLAN" in prompts[0] and manifest["changed_from"] == first.name
+
+
+def test_change_words_and_values_are_told_apart():
+    from mythos.cli import _parse_change
+
+    assert _parse_change(["k=2", "m=0.5"]) == ({"k": 2.0, "m": 0.5}, None)
+    assert _parse_change(["use k=2 instead"]) == ({}, "use k=2 instead")
+    with pytest.raises(ValueError, match="must be numbers"):
+        _parse_change(["k=big"])
+
+
+def test_a_bare_question_means_ask_but_a_typo_does_not(monkeypatch):
+    from mythos import cli
+
+    seen = []
+    monkeypatch.setattr(cli, "_cmd_ask", lambda args: seen.append(args.prompt) or 0)
+    assert cli.main(["why is the sky blue"]) == 0 and seen == ["why is the sky blue"]
+    with pytest.raises(SystemExit):
+        cli.main(["dotcor"])
+
+
+def test_the_terminal_prompt_climbs_changes_and_stops(tmp_path, monkeypatch, capsys):
+    from mythos import cli
+
+    runner, _ = _runner(tmp_path, [])
+    run_dir, manifest = runner.ask("spring", plan=SIM_PLAN)
+    replies = iter(["", "nonsense", "zz=1", "k=2", "q"])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    cli._climb_prompt(runner, run_dir, manifest, "l")
+    out, err = capsys.readouterr()
+    assert "Enter = plot" in err and "'nonsense'?" in err and "no parameter zz" in err
+    assert (run_dir / "figure.png").exists() and "4.443" in out

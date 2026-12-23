@@ -1,0 +1,301 @@
+{
+ "title": "Why two slits make bright and dark stripes",
+ "claim": "Waves from two slits arrive in step in some directions and out of step in others, so they add to bright stripes or cancel to dark ones.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Waves from two coherent slits",
+  "params": {
+   "c": {
+    "value": 1.0,
+    "unit": "",
+    "description": "wave speed (scaled units)"
+   },
+   "d": {
+    "value": 3.0,
+    "unit": "",
+    "description": "distance between the two slits"
+   },
+   "lam": {
+    "value": 1.2,
+    "unit": "",
+    "description": "wavelength"
+   },
+   "w": {
+    "value": 5.235987756,
+    "unit": "",
+    "description": "angular frequency, 2 pi c / wavelength"
+   },
+   "S": {
+    "value": 10.0,
+    "unit": "",
+    "description": "strength of each slit as a wave source"
+   },
+   "s": {
+    "value": 0.15,
+    "unit": "",
+    "description": "width of each slit"
+   }
+  },
+  "state": {},
+  "grid": {
+   "x": [
+    -4,
+    10
+   ],
+   "y": [
+    -7,
+    7
+   ],
+   "boundary": "fixed",
+   "points": 201
+  },
+  "fields": {
+   "u": {
+    "initial": "0",
+    "label": "wave height",
+    "unit": ""
+   },
+   "v": 0
+  },
+  "equations": {
+   "u": "v",
+   "v": "c**2*(u_xx+u_yy) + S*tanh(t)*(exp(-(x**2+(y-d/2)**2)/(2*s**2)) + exp(-(x**2+(y+d/2)**2)/(2*s**2)))*sin(w*t) - 4*(Max(x-8,0)+Max(-x-2.5,0)+Max(abs(y)-5.5,0))*v"
+  },
+  "derived": {
+   "axis": {
+    "expr": "u",
+    "at": [
+     4,
+     0
+    ],
+    "label": "centre line (bright)",
+    "unit": ""
+   },
+   "dark": {
+    "expr": "u",
+    "at": [
+     4,
+     0.87
+    ],
+    "label": "first dark line",
+    "unit": ""
+   },
+   "dark_mirror": {
+    "expr": "u",
+    "at": [
+     4,
+     -0.87
+    ],
+    "label": "mirror dark line",
+    "unit": ""
+   }
+  },
+  "quantities": {
+   "T_sim": {
+    "expr": "axis",
+    "reduce": "period",
+    "unit": "",
+    "description": "measured period of the wave on the centre line"
+   },
+   "T_theory": {
+    "expr": "2*pi/w",
+    "unit": "",
+    "description": "period from the driving frequency"
+   },
+   "amp_dark": {
+    "expr": "dark",
+    "reduce": "max",
+    "unit": "",
+    "description": "largest wave height at the first dark line"
+   },
+   "amp_mirror": {
+    "expr": "dark_mirror",
+    "reduce": "max",
+    "unit": "",
+    "description": "largest wave height at the mirror dark line"
+   },
+   "theta_bright_deg": {
+    "expr": "180/pi*atan2(lam/d, sqrt(1-(lam/d)**2))",
+    "unit": "deg",
+    "description": "angle of the first bright stripe off the centre, sin(theta) = wavelength / d"
+   },
+   "theta_dark_deg": {
+    "expr": "180/pi*atan2(lam/(2*d), sqrt(1-(lam/(2*d))**2))",
+    "unit": "deg",
+    "description": "angle of the first dark stripe, sin(theta) = wavelength / (2 d)"
+   }
+  },
+  "checks": {
+   "invariants": [],
+   "expect": [
+    {
+     "name": "period matches 2 pi / w",
+     "value": "T_sim",
+     "equals": "T_theory",
+     "rtol": 0.03
+    },
+    {
+     "name": "pattern is symmetric about the centre line",
+     "value": "amp_dark",
+     "equals": "amp_mirror",
+     "rtol": 0.05
+    }
+   ]
+  },
+  "t_end": 18
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "heatmap",
+    "value": "u",
+    "map": "diverging"
+   },
+   {
+    "type": "particle",
+    "at": [
+     0,
+     "d/2"
+    ],
+    "color": "yellow",
+    "size": "m",
+    "label": "slit A"
+   },
+   {
+    "type": "particle",
+    "at": [
+     0,
+     "-d/2"
+    ],
+    "color": "yellow",
+    "size": "m",
+    "label": "slit B"
+   },
+   {
+    "type": "text",
+    "at": [
+     -3.8,
+     6.3
+    ],
+    "text": "wavelength {lam:.1f}, slit gap {d:.1f}"
+   }
+  ],
+  "view": [
+   -4,
+   10,
+   -7,
+   7
+  ]
+ },
+ "answer": {
+  "text": "Each slit sends out its own circular wave. At any point on the screen the two waves add up. Where the paths from the slits differ by a whole number of wavelengths, crests meet crests and the light is bright. Where the paths differ by half a wavelength, crests meet troughs and cancel, leaving a dark stripe. With slits {d:.1f} apart and wavelength {lam:.1f}, the first bright stripe off the centre sits at about {theta_bright_deg:.0f} degrees.",
+  "equation": "d\\sin\\theta = m\\lambda \\quad (\\text{bright}), \\qquad d\\sin\\theta = (m+\\tfrac12)\\lambda \\quad (\\text{dark})",
+  "numbers": [
+   "lam",
+   "theta_bright_deg",
+   "theta_dark_deg",
+   "T_sim"
+  ]
+ },
+ "figure": {
+  "field": "u",
+  "times": [
+   8,
+   12,
+   16
+  ],
+  "notes": [
+   "wavelength {lam:.1f}, slit gap {d:.1f}",
+   "first bright stripe at {theta_bright_deg:.0f} deg, first dark at {theta_dark_deg:.0f} deg"
+  ]
+ },
+ "gif": {
+  "t_max": 18,
+  "speed": 1.5
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 18,
+   "speed": 1.5,
+   "caption": "Two slits each send out waves that overlap."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "axis",
+    "dark"
+   ],
+   "t_max": 18,
+   "marks": [],
+   "caption": "Bright line keeps oscillating; dark line stays nearly flat.",
+   "duration": 8,
+   "log": false
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "Why do two slits make stripes?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 18,
+   "speed": 1.5,
+   "caption": "Each slit sends out its own ripples."
+  },
+  {
+   "kind": "headline",
+   "text": "Where the ripples overlap, they add."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "axis",
+    "dark"
+   ],
+   "t_max": 18,
+   "marks": [],
+   "caption": "Centre line swings strongly; dark line barely moves.",
+   "duration": 8,
+   "log": false
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "d\\sin\\theta",
+    "=",
+    "m",
+    "\\lambda"
+   ],
+   "highlight": [
+    0,
+    3
+   ],
+   "caption": "Path difference of whole wavelengths gives a bright stripe."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "d\\sin\\theta",
+    "=",
+    "(m+\\tfrac12)",
+    "\\lambda"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "A half-wavelength shift makes crest meet trough: dark."
+  },
+  {
+   "kind": "value",
+   "text": "First bright stripe sits at {theta_bright_deg:.0f} degrees",
+   "caption": "Smaller slit gap or longer wavelength spreads stripes wider."
+  },
+  {
+   "kind": "headline",
+   "text": "Stripes are waves adding or cancelling."
+  }
+ ]
+}

@@ -1,7 +1,7 @@
 """What the physical system looks like while it moves.
 
 A scene is a list of drawing items (particles, rods, springs, arrows, circles,
-turning disks, anchors and live text) whose positions are expressions of the
+turning disks, anchors, curves, heatmaps and live text) whose positions are expressions of the
 simulated series, the parameters and ``t``. :func:`evaluate` turns a scene and
 a result into plain arrays. :func:`animate` draws them with matplotlib (GIF or
 MP4), and the Manim ``sim`` beat draws the same arrays, so every frame of both
@@ -16,7 +16,8 @@ from typing import Any
 
 import numpy as np
 
-from phy.sim import SpecError, parse
+from phy.fields import Space
+from phy.sim import SpecError, compile_expr, on_grid, parse
 
 TYPES = {
     "particle": ("at",),
@@ -27,25 +28,34 @@ TYPES = {
     "disk": ("center",),
     "anchor": ("at",),
     "text": ("at",),
+    "curve": (),
+    "heatmap": (),
 }
 #: Okabe-Ito, colour-blind safe; light variants for dark backgrounds are in the Manim beat.
 COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D55E00",
           "purple": "#CC79A7", "sky": "#56B4E9", "yellow": "#F0E442", "grey": "#888888",
           "white": "#DDDDDD"}
+#: Heatmap colour maps: signed values around zero, and amounts from low to high.
+MAPS = {"diverging": "RdBu_r", "sequential": "inferno"}
+#: Points per curve that has its own parameter s.
+CURVE_POINTS = 200
 SIZES = {"s": 5, "m": 9, "l": 14}
 
 
-def check_scene(scene: Any, names: set[str]) -> list[str]:
-    """Problems with a scene, given the names its expressions may use (t is added)."""
+def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()) -> list[str]:
+    """Problems with a scene, given the names its expressions may use (t is added).
+
+    ``fields`` and their grid ``axes`` may be used by curves and heatmaps only.
+    """
     if not isinstance(scene, dict) or not isinstance(scene.get("items"), list) \
             or not scene["items"]:
         return ["scene.items must be a non-empty list"]
     names = set(names) | {"t"}
     errors = []
 
-    def need(where: str, text: Any) -> None:
+    def need(where: str, text: Any, extra: Any = ()) -> None:
         try:
-            parse(text, names)
+            parse(text, names | set(extra))
         except SpecError as exc:
             errors.append(f"{where}: {exc}")
 
@@ -62,6 +72,24 @@ def check_scene(scene: Any, names: set[str]) -> list[str]:
                 continue
             for axis, text in zip("xy", point):
                 need(f"{where}.{key}.{axis}", text)
+        if kind == "curve":
+            own = "s" in item
+            if own and not _interval(item["s"]):
+                errors.append(f"{where}.s must be [lo, hi] numbers")
+            if not own and len(axes) != 1:
+                errors.append(f'{where}: a curve needs "s": [lo, hi], or fields on a grid of x only')
+            for key in ("x", "y"):
+                need(f"{where}.{key}", item.get(key, ""), {"s"} if own else {*fields, *axes})
+        if kind == "heatmap":
+            if not fields:
+                errors.append(f"{where}: a heatmap needs sim.fields")
+            need(f"{where}.value", item.get("value", ""), {*fields, *axes})
+            if len(axes) == 1 and not _interval(item.get("y")):
+                errors.append(f'{where}: over a grid of x only, a heatmap needs "y": [lo, hi]')
+            if item.get("map", "diverging") not in MAPS:
+                errors.append(f"{where}: map must be one of {sorted(MAPS)}")
+            if "range" in item and not _interval(item["range"]):
+                errors.append(f"{where}.range must be [lo, hi] numbers")
         for key in ("radius", "angle", "scale"):
             if key in item:
                 need(f"{where}.{key}", item[key])
@@ -85,6 +113,11 @@ def check_scene(scene: Any, names: set[str]) -> list[str]:
     return errors
 
 
+def _interval(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and all(isinstance(v, (int, float)) for v in value) and value[0] < value[1])
+
+
 def _fields(template: str) -> list[str]:
     import string
 
@@ -92,22 +125,27 @@ def _fields(template: str) -> list[str]:
             if f]
 
 
-def evaluate(scene: dict, env: dict[str, Any], n: int) -> tuple[dict, dict[str, np.ndarray]]:
+def evaluate(scene: dict, env: dict[str, Any], n: int,
+             space: Space | None = None) -> tuple[dict, dict[str, np.ndarray]]:
     """The scene as JSON-able metadata plus arrays, one value per time sample.
 
-    Array keys are ``"<item index>.<field>"``, e.g. ``"0.x"``, ``"2.to_y"``.
+    Array keys are ``"<item index>.<field>"``, e.g. ``"0.at_x"``, ``"2.to_y"``.
+    Curves are (n, points) and heatmaps (n, ny, nx); ``space`` holds the solved fields.
     """
-    names = set(env)
     arrays: dict[str, np.ndarray] = {}
 
     def arr(text: Any) -> np.ndarray:
-        expr = parse(text, names)
-        args = sorted(names)
-        import sympy as sp
-
-        fn = sp.lambdify([sp.Symbol(a) for a in args], expr, "numpy")
-        return np.broadcast_to(np.asarray(fn(*[env[a] for a in args]), dtype=float),
+        fn, used = compile_expr(text, env)
+        return np.broadcast_to(np.asarray(fn(*[env[a] for a in used]), dtype=float),
                                (n,)).copy()
+
+    def along(text: Any, interval: list[float]) -> np.ndarray:
+        """One value per time and per point of a curve's own parameter ``s``."""
+        columns = {k: (np.asarray(v)[:, None] if np.ndim(v) else v) for k, v in env.items()}
+        columns["s"] = np.linspace(*map(float, interval), CURVE_POINTS)[None, :]
+        fn, used = compile_expr(text, columns)
+        return np.broadcast_to(np.asarray(fn(*[columns[a] for a in used]), dtype=float),
+                               (n, CURVE_POINTS)).astype(np.float32)
 
     items = []
     for i, item in enumerate(scene["items"]):
@@ -126,6 +164,24 @@ def evaluate(scene: dict, env: dict[str, Any], n: int) -> tuple[dict, dict[str, 
             arrays[f"{i}.radius"] = arr(item["radius"])
         if kind == "disk":
             arrays[f"{i}.angle"] = arr(item.get("angle", 0))
+        if kind == "curve":
+            for key in ("x", "y"):
+                arrays[f"{i}.{key}"] = (along(item[key], item["s"]) if "s" in item
+                                        else on_grid(item[key], env, space, n)
+                                        .astype(np.float32))
+        if kind == "heatmap":
+            v = on_grid(item["value"], env, space, n).astype(np.float32)
+            v = v if v.ndim == 3 else v[:, None, :]
+            arrays[f"{i}.value"] = v
+            kindof = item.get("map", "diverging")
+            top = float(np.percentile(np.abs(v), 99.8)) or 1.0
+            x, y = space.grid.axes["x"], space.grid.axes.get("y")
+            meta |= {"map": kindof,
+                     "range": [float(a) for a in item.get("range") or (
+                         [-top, top] if kindof == "diverging"
+                         else [float(v.min()), max(float(v.max()), float(v.min()) + 1e-9)])],
+                     "extent": [float(x[0]), float(x[-1])] + [
+                         float(a) for a in (item["y"] if y is None else (y[0], y[-1]))]}
         if kind == "text":
             values = {k: np.broadcast_to(np.asarray(v, dtype=float), (n,)) for k, v in env.items()}
             fields = _fields(item["text"])
@@ -139,6 +195,12 @@ def evaluate(scene: dict, env: dict[str, Any], n: int) -> tuple[dict, dict[str, 
 def _auto_view(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
     xs, ys = [], []
     for i, item in enumerate(items):
+        if item["type"] == "curve":
+            xs.append(arrays[f"{i}.x"])
+            ys.append(arrays[f"{i}.y"])
+        if item["type"] == "heatmap":
+            xs.append(np.array(item["extent"][:2]))
+            ys.append(np.array(item["extent"][2:]))
         for key in TYPES[item["type"]]:
             if key == "vector":  # relative to "from", handled there
                 continue
@@ -155,8 +217,8 @@ def _auto_view(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
                 ys.append(y)
     if not xs:
         return [-1.0, 1.0, -1.0, 1.0]
-    x0, x1 = float(np.min(xs)), float(np.max(xs))
-    y0, y1 = float(np.min(ys)), float(np.max(ys))
+    x0, x1 = float(min(map(np.min, xs))), float(max(map(np.max, xs)))
+    y0, y1 = float(min(map(np.min, ys))), float(max(map(np.max, ys)))
     span = max(x1 - x0, y1 - y0, 1e-9)
     pad = 0.12 * span
     return [x0 - pad, x1 + pad, y0 - pad, y1 + pad]
@@ -185,6 +247,13 @@ def at(arrays: dict[str, np.ndarray], key: str, t: np.ndarray, when: float) -> f
     return float(np.interp(when, t, arrays[key]))
 
 
+def sample(values: np.ndarray, t: np.ndarray, when: float) -> np.ndarray:
+    """A curve or heatmap at one time, interpolated between the two nearest samples."""
+    k = int(np.clip(np.searchsorted(t, when) - 1, 0, len(t) - 2))
+    w = float(np.clip((when - t[k]) / (t[k + 1] - t[k]), 0.0, 1.0))
+    return values[k] * (1 - w) + values[k + 1] * w
+
+
 def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path, *,
             t_max: float | None = None, speed: float = 1.0, fps: int = 15, dpi: int = 72,
             title: str | None = None, verified: bool | None = True,
@@ -194,6 +263,7 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
+    from matplotlib.patheffects import withStroke
     from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 
     out = Path(out)
@@ -201,7 +271,7 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
     times = frame_times(t, t_max, speed, fps)
     x0, x1, y0, y1 = meta["view"]
     aspect = (x1 - x0) / (y1 - y0)
-    height = 6.0
+    height = min(6.0, max(2.4, 9.0 / aspect + 0.5))  # wide, flat scenes get a short frame
     fig = plt.figure(figsize=(min(12.0, max(5.0, height * aspect)), height))
     ax = fig.add_axes([0.02, 0.02, 0.96, 0.9])
     ax.set_xlim(x0, x1)
@@ -215,13 +285,15 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
                  alpha=0.2, rotation=25)
     clock = ax.text(0.99, 0.99, "", transform=ax.transAxes, va="top", ha="right",
                     fontsize=11, color="#555555")
+    outline = [withStroke(linewidth=3, foreground="white")]  # readable over a heatmap
     artists = []
     for i, item in enumerate(meta["items"]):
         c, kind = item["color"], item["type"]
         if kind == "particle":
             trail, = ax.plot([], [], color=c, alpha=0.35, lw=1.5)
             dot, = ax.plot([], [], "o", color=c, ms=item["size"], zorder=5)
-            label = ax.text(0, 0, item["label"] or "", fontsize=10, color=c, zorder=6)
+            label = ax.text(0, 0, item["label"] or "", fontsize=10, color=c, zorder=6,
+                            path_effects=outline)
             artists.append((i, item, (trail, dot, label)))
         elif kind in ("rod", "spring"):
             line, = ax.plot([], [], color="#444444" if kind == "rod" else c,
@@ -236,8 +308,19 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
         elif kind == "anchor":
             bar, = ax.plot([], [], color="#444444", lw=4)
             artists.append((i, item, (bar,)))
+        elif kind == "curve":
+            line, = ax.plot([], [], color=c, lw=2.2, ls="--" if item["dashed"] else "-")
+            artists.append((i, item, (line,)))
+        elif kind == "heatmap":
+            image = ax.imshow(arrays[f"{i}.value"][0], origin="lower", extent=item["extent"],
+                              cmap=MAPS[item["map"]], vmin=item["range"][0],
+                              vmax=item["range"][1], interpolation="bilinear", aspect="equal",
+                              zorder=0)
+            artists.append((i, item, (image,)))
+            ax.set_xlim(x0, x1)
+            ax.set_ylim(y0, y1)
         elif kind == "text":
-            txt = ax.text(0, 0, "", fontsize=11, color=c)
+            txt = ax.text(0, 0, "", fontsize=11, color=c, zorder=6, path_effects=outline)
             artists.append((i, item, (txt,)))
     span = max(x1 - x0, y1 - y0)
     theta = np.linspace(0, 2 * np.pi, 120)
@@ -290,6 +373,11 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
             elif kind == "anchor":
                 p = P(i, "at", when)
                 parts[0].set_data([p[0] - 0.06 * span, p[0] + 0.06 * span], [p[1], p[1]])
+            elif kind == "curve":
+                parts[0].set_data(sample(arrays[f"{i}.x"], t, when),
+                                  sample(arrays[f"{i}.y"], t, when))
+            elif kind == "heatmap":
+                parts[0].set_data(sample(arrays[f"{i}.value"], t, when))
             elif kind == "text":
                 p = P(i, "at", when)
                 k = int(np.clip(np.searchsorted(t, when), 0, len(t) - 1))

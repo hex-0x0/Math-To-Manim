@@ -15,9 +15,11 @@ right physics. Results say so with ``kind = "simulated"``.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -26,6 +28,7 @@ import sympy as sp
 from scipy.integrate import solve_ivp
 
 from phy.checks import Check, all_passed, close, conserved
+from phy.fields import (OVER, Grid, Space, check_grid, derivative_names, names_in)
 from phy.models.base import Quantity, Series
 
 FUNCTIONS = {
@@ -34,8 +37,14 @@ FUNCTIONS = {
     "tanh": sp.tanh, "asin": sp.asin, "acos": sp.acos, "atan": sp.atan, "atan2": sp.atan2,
     "Max": sp.Max, "Min": sp.Min, "sign": sp.sign, "floor": sp.floor, "pi": sp.pi,
 }
-REDUCERS = ("max", "min", "final", "initial", "mean", "growth", "period")
+REDUCERS = ("max", "min", "final", "initial", "mean", "growth", "slope", "period")
 MAX_T_END = 600.0
+#: Loosest tolerances a spec may ask for, so a check cannot be made meaningless.
+MAX_EXPECT_RTOL, MAX_INVARIANT_RTOL = 0.1, 0.05
+#: Wall-clock limit for one integration.
+MAX_SOLVE_SECONDS = 120.0
+#: Largest change allowed when a field is solved again on half the grid.
+MAX_GRID_CHANGE = {1: 0.05, 2: 0.15}
 _SAFE_CHARS = re.compile(r"^[A-Za-z0-9_+\-*/^()., ]*$")
 _NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
 _RESERVED = set(FUNCTIONS) | {"t", "lambda", "import", "class", "def", "for", "if", "in",
@@ -94,6 +103,8 @@ class SimSpec:
     expect: list[dict]
     t_end: float
     converge_until: float | None = None
+    fields: dict[str, Any] = field(default_factory=dict)
+    grid: dict | None = None
     raw: dict = field(repr=False, default_factory=dict)
 
     @classmethod
@@ -118,6 +129,8 @@ class SimSpec:
             t_end=float(spec.get("t_end", 20.0)),
             converge_until=(float(checks["converge_until"])
                             if checks.get("converge_until") is not None else None),
+            fields=dict(spec.get("fields") or {}),
+            grid=spec.get("grid"),
             raw=spec,
         )
 
@@ -134,11 +147,22 @@ class SimSpec:
             "series": series,
             "quantities": {k: {"unit": q.get("unit", ""), "description": q.get("description", k)}
                            for k, q in self.quantities.items()},
+            "fields": {k: {"label": _entry(v, "initial").get("label", k),
+                           "unit": _entry(v, "initial").get("unit", "")}
+                       for k, v in self.fields.items()},
+            "axes": [a for a in ("x", "y") if a in (self.grid or {})],
+            "time_unit": str(self.raw.get("time_unit") or ""),
             "has_rig": False,
         }
 
     def digest(self) -> str:
         return hashlib.sha256(json.dumps(self.raw, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _tolerance(errors: list[str], where: str, entry: dict, most: float) -> None:
+    rtol = entry.get("rtol", 0.0)
+    if not isinstance(rtol, (int, float)) or not 0 <= rtol <= most:
+        errors.append(f"{where}: rtol must be a number from 0 to {most:g}")
 
 
 def check_spec(spec: Any) -> list[str]:
@@ -151,9 +175,19 @@ def check_spec(spec: Any) -> list[str]:
     equations = spec.get("equations") or {}
     derived = spec.get("derived") or {}
     quantities = spec.get("quantities") or {}
-    if not isinstance(state, dict) or not state:
-        return ["sim.state must name at least one state variable with its initial value"]
-    declared = list(params) + list(state) + list(derived) + list(quantities)
+    fields = spec.get("fields") or {}
+    if not isinstance(state, dict) or not isinstance(fields, dict) or not (state or fields):
+        return ["sim.state must name at least one state variable with its initial value "
+                "(or sim.fields at least one field)"]
+    axes: set[str] = set()
+    if fields:
+        problems = check_grid(spec.get("grid"))
+        if problems:
+            return problems
+        axes = {a for a in ("x", "y") if a in spec["grid"]}
+    grads = derivative_names(fields, axes)
+    declared = (list(params) + list(state) + list(derived) + list(quantities) + list(fields)
+                + sorted(axes) + sorted(grads))
     clash = sorted({n for n in declared if declared.count(n) > 1 or n in _RESERVED
                     or not re.fullmatch(r"[A-Za-z_]\w*", n)})
     if clash:
@@ -162,8 +196,9 @@ def check_spec(spec: Any) -> list[str]:
         value = _entry(entry, "value").get("value")
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             errors.append(f"sim.params.{name}: value must be a number")
-    if set(equations) != set(state):
-        errors.append(f"sim.equations must give d/dt for exactly the state {sorted(state)}; "
+    if set(equations) != set(state) | set(fields):
+        errors.append("sim.equations must give d/dt for exactly the state and fields "
+                      f"{sorted([*state, *fields])}; "
                       f"got {sorted(equations)}")
     p_names = set(params)
     series_names = set(state) | set(derived) | p_names | {"t"}
@@ -176,24 +211,49 @@ def check_spec(spec: Any) -> list[str]:
 
     for name, init in state.items():
         need(f"sim.state.{name}", _initial(init), p_names)
+    for name, init in fields.items():
+        need(f"sim.fields.{name}", _initial(init), p_names | axes)
+    over_grid = (series_names - set(derived)) | set(fields) | axes | grads
     for name, rhs in equations.items():
-        need(f"sim.equations.{name}", rhs, series_names - set(derived))
+        need(f"sim.equations.{name}", rhs,
+             over_grid if name in fields else series_names - set(derived))
     for name, entry in derived.items():
-        need(f"sim.derived.{name}", _entry(entry).get("expr"), series_names - set(derived))
+        d, where = _entry(entry), f"sim.derived.{name}"
+        if not ("over" in d or "at" in d):
+            need(where, d.get("expr"), series_names - set(derived))
+            continue
+        need(where, d.get("expr"), over_grid)
+        if not fields:
+            errors.append(f"{where}: over/at need sim.fields")
+        elif "over" in d and d["over"] not in OVER:
+            errors.append(f"{where}: over must be one of {OVER}")
+        elif "at" in d:
+            if not isinstance(d["at"], list) or len(d["at"]) != len(axes):
+                errors.append(f"{where}: at must give one coordinate per axis")
+            else:
+                for c in d["at"]:
+                    need(f"{where}.at", c, p_names)
+    earlier: set[str] = set()  # a theory quantity may use the ones above it
     for name, entry in quantities.items():
         q = _entry(entry)
         reduce = q.get("reduce")
         if reduce is not None and reduce not in REDUCERS:
             errors.append(f"sim.quantities.{name}: reduce must be one of {REDUCERS}")
-        need(f"sim.quantities.{name}", q.get("expr"), series_names if reduce else p_names)
+        need(f"sim.quantities.{name}", q.get("expr"),
+             series_names if reduce else p_names | earlier)
+        earlier.add(name)
     checks = spec.get("checks") or {}
     for i, inv in enumerate(checks.get("invariants") or []):
         need(f"sim.checks.invariants[{i}]", (inv or {}).get("expr"), series_names)
+        _tolerance(errors, f"sim.checks.invariants[{i}]", inv or {}, MAX_INVARIANT_RTOL)
     for i, ex in enumerate(checks.get("expect") or []):
         ex = ex or {}
         if ex.get("value") not in quantities:
             errors.append(f"sim.checks.expect[{i}]: value must name a sim quantity")
+        elif str(ex.get("equals")).strip() == ex["value"]:
+            errors.append(f"sim.checks.expect[{i}]: {ex['value']} is compared with itself")
         need(f"sim.checks.expect[{i}].equals", ex.get("equals"), p_names | set(quantities))
+        _tolerance(errors, f"sim.checks.expect[{i}]", ex, MAX_EXPECT_RTOL)
     if not (checks.get("expect") or checks.get("invariants")):
         errors.append("sim.checks needs at least one invariant or expect check "
                       "(compare a measured quantity with theory)")
@@ -220,6 +280,7 @@ class SimResult:
     series: dict[str, Series]
     quantities: dict[str, Quantity]
     checks: list[Check]
+    space: Space | None = None
     model: str = "sim"
     kind: str = "simulated"
 
@@ -247,7 +308,25 @@ class SimResult:
 
 
 def _lambda(expr: sp.Expr, names: list[str]):
-    return sp.lambdify([sp.Symbol(n) for n in names], expr, "numpy")
+    # SymPy prints Max/Min as amax((a, b)), which cannot mix arrays with numbers.
+    expr = expr.replace(sp.Max, sp.Function("vmax")).replace(sp.Min, sp.Function("vmin"))
+    helpers = {"vmax": lambda *a: functools.reduce(np.maximum, a),
+               "vmin": lambda *a: functools.reduce(np.minimum, a)}
+    return sp.lambdify([sp.Symbol(n) for n in names], expr, [helpers, "numpy"])
+
+
+def compile_expr(text: Any, names) -> tuple[Any, list[str]]:
+    """A numpy function of the names ``text`` uses, and those names in order."""
+    used = sorted(names_in(text) & set(names))
+    return _lambda(parse(text, set(names)), used), used
+
+
+def on_grid(text: Any, scalars: dict[str, Any], space: Space, n: int) -> np.ndarray:
+    """``text`` at every time and grid point: an (n, *grid.shape) array."""
+    env = space.env(scalars, str(text))
+    fn, used = compile_expr(text, set(env))
+    return np.broadcast_to(np.asarray(fn(*[env[k] for k in used]), dtype=float),
+                           (n, *space.grid.shape))
 
 
 def _evaluate(text: Any, env: dict[str, Any], n: int) -> np.ndarray:
@@ -281,6 +360,8 @@ def _reduce(kind: str, t: np.ndarray, y: np.ndarray) -> float:
         if ok.sum() < 3:
             return float("nan")
         return float(np.polyfit(t[half:][ok], np.log(mag[ok]), 1)[0])
+    if kind == "slope":
+        return float(np.polyfit(t, y, 1)[0])
     if kind == "period":
         z = y - np.mean(y)
         up = np.where((z[:-1] < 0) & (z[1:] >= 0))[0]
@@ -291,19 +372,114 @@ def _reduce(kind: str, t: np.ndarray, y: np.ndarray) -> float:
     raise SpecError(f"unknown reduce {kind!r}")
 
 
-def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol: float):
-    names = list(spec.state)
+@dataclass
+class _Solution:
+    ok: bool
+    message: str
+    state: np.ndarray               # (state variables, times)
+    space: Space | None
+
+
+class _TooSlow(RuntimeError):
+    pass
+
+
+def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol: float,
+               coarse: bool = False) -> _Solution:
+    """Solve the state variables and the fields together, as one system of ODEs."""
+    names, fields = list(spec.state), list(spec.fields)
     order = names + list(params) + ["t"]
     rhs = [_lambda(parse(spec.equations[n], set(order)), order) for n in names]
-    pvals = [params[k] for k in params]
+    pvals = list(params.values())
     y0 = [_scalar(_initial(spec.state[n]), params) for n in names]
+    k = len(names)
+    grid, size, compiled, wanted = None, 0, [], set()
+    if fields:
+        grid = Grid.build(spec.grid, coarse)
+        size = int(np.prod(grid.shape))
+        coords = grid.coords()
+        grads = derivative_names(fields, grid.axes)
+        allowed = set(order) | set(fields) | set(coords) | grads
+        for f in fields:
+            fn, used = compile_expr(_initial(spec.fields[f]), set(params) | set(coords))
+            start = fn(*[(params | coords)[u] for u in used])
+            y0 = np.concatenate([y0, np.broadcast_to(
+                np.asarray(start, dtype=float), grid.shape).ravel()])
+            compiled.append(compile_expr(spec.equations[f], allowed))
+            wanted |= set(compiled[-1][1]) & grads
+    deadline = time.monotonic() + MAX_SOLVE_SECONDS
 
     def f(t, y):
-        args = list(y) + pvals + [t]
-        return [float(g(*args)) for g in rhs]
+        if time.monotonic() > deadline:
+            raise _TooSlow
+        args = list(y[:k]) + pvals + [t]
+        out = [float(g(*args)) for g in rhs]
+        if not fields:
+            return out
+        values = {f: y[k + i * size:k + (i + 1) * size].reshape(grid.shape)
+                  for i, f in enumerate(fields)}
+        env = (dict(zip(order, args)) | coords | values
+               | grid.derivatives(values, wanted))
+        rates = [np.asarray(out, dtype=float)]
+        for fn, used in compiled:
+            rate = np.array(np.broadcast_to(fn(*[env[u] for u in used]), grid.shape), dtype=float)
+            rates.append(grid.hold_edges(rate).ravel())
+        return np.concatenate(rates)
 
-    return solve_ivp(f, (0.0, float(t_eval[-1])), y0, method="DOP853", t_eval=t_eval,
-                     rtol=rtol, atol=rtol * 1e-3)
+    # LSODA switches to an implicit method when diffusion makes the grid stiff.
+    method = "LSODA" if fields and len(grid.axes) == 1 else "DOP853"
+    try:
+        with np.errstate(all="ignore"):
+            sol = solve_ivp(f, (0.0, float(t_eval[-1])), y0, method=method, t_eval=t_eval,
+                            rtol=rtol, atol=rtol * 1e-3)
+    except _TooSlow:
+        return _Solution(False, f"still solving after {MAX_SOLVE_SECONDS:.0f} s; use fewer grid "
+                         "points, a shorter t_end or slower dynamics", np.empty((k, 0)), None)
+    ok = bool(sol.success and sol.y.shape[1] == len(t_eval) and np.all(np.isfinite(sol.y)))
+    space = None
+    if fields and ok:
+        space = Space(grid, {f: sol.y[k + i * size:k + (i + 1) * size].T.reshape(-1, *grid.shape)
+                             for i, f in enumerate(fields)})
+    return _Solution(ok, sol.message, sol.y[:k], space)
+
+
+def _samples(spec: SimSpec) -> int:
+    if spec.fields:
+        return 240 if "y" in spec.grid else 600
+    return int(min(8000, max(1500, 200 * spec.t_end)))
+
+
+def _converges(spec: SimSpec, params: dict[str, float], t: np.ndarray, fine: _Solution) -> Check:
+    """Solve again less accurately (and on half the grid, for fields): same motion?"""
+    # Chaotic motion separates from any perturbation, so a spec may limit this
+    # comparison to the time before nearby trajectories diverge.
+    until = min(spec.converge_until or spec.t_end, spec.t_end)
+    upto = t <= until + 1e-12
+    limit = f" (to t = {until:g})" if until < spec.t_end else ""
+    if not spec.fields:
+        name = "tighter solver tolerance does not change the motion" + limit
+        rough = _integrate(spec, params, t, rtol=1e-7)
+        allowed = 1e-4
+    else:
+        name = "a grid twice as fine does not change the fields" + limit
+        rough = _integrate(spec, params, t, rtol=1e-5, coarse=True)
+        allowed = MAX_GRID_CHANGE[len(fine.space.grid.axes)]
+    if not rough.ok:
+        return Check(name, False, rough.message)
+    change = 0.0
+    if spec.state:
+        a, b = rough.state[:, upto], fine.state[:, upto]
+        scale = np.maximum(np.max(np.abs(b), axis=1, keepdims=True), 1e-12)
+        change = float(np.max(np.abs(a - b) / scale))
+    for f in spec.fields:
+        every = (slice(None),) + (slice(None, None, 2),) * len(fine.space.grid.axes)
+        b = fine.space.values[f][every][upto]
+        a = rough.space.values[f][upto]
+        space = tuple(range(1, b.ndim))
+        size = max(float(np.sqrt(np.mean(b ** 2, axis=space)).max()), 1e-12)
+        change = max(change, float(np.sqrt(np.mean((a - b) ** 2, axis=space)).max()) / size)
+    return Check(name, change <= allowed,
+                 f"max relative change {change:.2e} (allowed {allowed:g})")
 
 
 def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> SimResult:
@@ -311,48 +487,42 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
     if isinstance(spec, dict):
         spec = SimSpec.from_dict(spec)
     params = {k: float(v["value"]) for k, v in spec.params.items()} | dict(overrides or {})
-    n = int(min(8000, max(1500, 200 * spec.t_end)))
+    n = _samples(spec)
     t = np.linspace(0.0, spec.t_end, n)
     checks: list[Check] = []
 
-    fine = _integrate(spec, params, t, rtol=1e-10)
-    ok = fine.success and fine.y.shape[1] == n and np.all(np.isfinite(fine.y))
-    checks.append(Check("the solver reaches t_end with finite values", bool(ok),
-                        fine.message if not ok else f"{n} samples to t = {spec.t_end:g}"))
-    if not ok:
+    fine = _integrate(spec, params, t, rtol=1e-10 if not spec.fields
+                      else 1e-6 if "y" in spec.grid else 1e-8)
+    checks.append(Check("the solver reaches t_end with finite values", fine.ok,
+                        fine.message if not fine.ok else f"{n} samples to t = {spec.t_end:g}"))
+    if not fine.ok:
         empty = {k: Series(np.full(n, np.nan), k) for k in spec.state}
         return SimResult(spec, params, t, empty, {}, checks)
 
-    env: dict[str, Any] = {"t": t} | params | dict(zip(spec.state, fine.y))
+    base: dict[str, Any] = {"t": t} | params | dict(zip(spec.state, fine.state))
+    env = dict(base)
     info = spec.describe()["series"]
-    series = {k: Series(fine.y[i], info[k]["label"], info[k]["unit"])
+    series = {k: Series(fine.state[i], info[k]["label"], info[k]["unit"])
               for i, k in enumerate(spec.state)}
     for name, d in spec.derived.items():
-        env[name] = _evaluate(d["expr"], env, n)
+        if "over" in d or "at" in d:
+            values = on_grid(d["expr"], base, fine.space, n)
+            if "over" in d:
+                env[name] = fine.space.grid.over(d["over"], values)
+            else:
+                env[name] = fine.space.grid.probe(values, [_scalar(c, params) for c in d["at"]])
+        else:
+            env[name] = _evaluate(d["expr"], base, n)
         series[name] = Series(env[name], d.get("label", name), d.get("unit", ""))
-
-    # Chaotic motion separates from any perturbation, so a spec may limit this
-    # comparison to the time before nearby trajectories diverge.
-    until = min(spec.converge_until or spec.t_end, spec.t_end)
-    upto = t <= until + 1e-12
-    name = "tighter solver tolerance does not change the motion" + (
-        f" (to t = {until:g})" if until < spec.t_end else "")
-    coarse = _integrate(spec, params, t, rtol=1e-7)
-    if coarse.success and coarse.y.shape == fine.y.shape:
-        a, b = coarse.y[:, upto], fine.y[:, upto]
-        scale = np.maximum(np.max(np.abs(b), axis=1, keepdims=True), 1e-12)
-        change = float(np.max(np.abs(a - b) / scale))
-        checks.append(Check(name, change <= 1e-4,
-                            f"max relative change {change:.2e} (allowed 1e-4)"))
-    else:
-        checks.append(Check(name, False, coarse.message))
+    checks.append(_converges(spec, params, t, fine))
 
     quantities: dict[str, Quantity] = {}
     for name, q in spec.quantities.items():
         if q.get("reduce"):
             value = _reduce(q["reduce"], t, _evaluate(q["expr"], env, n))
         else:
-            value = _scalar(q["expr"], params)
+            value = _scalar(q["expr"],
+                            params | {k: v.value for k, v in quantities.items()})
         quantities[name] = Quantity(value, q.get("unit", ""), q.get("description", name))
 
     bad = sorted(k for k, q in quantities.items() if not np.isfinite(q.value))
@@ -371,6 +541,8 @@ def run(spec: SimSpec | dict, *, overrides: dict[str, float] | None = None) -> S
         if not (np.isfinite(value) and np.isfinite(expected)):
             checks.append(Check(name, False, f"got {value}, expected {expected}"))
         else:
+            # An absolute tolerance is only for a theory value of zero.
+            atol = float(ex.get("atol", 0.0)) if expected == 0 else 0.0
             checks.append(close(name, value, expected, rtol=float(ex.get("rtol", 0.02)),
-                                atol=float(ex.get("atol", 0.0))))
-    return SimResult(spec, params, t, series, quantities, checks)
+                                atol=atol))
+    return SimResult(spec, params, t, series, quantities, checks, space=fine.space)

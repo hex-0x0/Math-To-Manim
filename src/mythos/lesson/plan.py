@@ -16,6 +16,7 @@ symbolic question). It never types a measured or derived number: prose says
 from __future__ import annotations
 
 import copy
+import json
 import re
 import string
 from typing import Any
@@ -58,19 +59,38 @@ B. "sim": when no model fits but something moves, write a simulation spec. Pytho
                     "T_theory": {{"expr": "2*pi*sqrt(m/k)", "unit": "s", "description": "period from theory"}}}},
      "checks": {{"invariants": [{{"name": "energy is conserved", "expr": "E", "rtol": 1e-6}}],
                 "expect": [{{"name": "period matches 2 pi sqrt(m/k)", "value": "T_sim", "equals": "T_theory", "rtol": 0.01}}]}},
-     "t_end": 20}}
+     "t_end": 20, "time_unit": "s"}}               time_unit "" when time is in scaled units
    - Use the standard textbook model of the mechanism (e.g. Hill's equations with magnetic tension for the
      MRI, Newton plus Lorentz force for a charge in a field), in units where the numbers are order 1.
    - Units are real units (m, s, J, rad, 1/s) or "" for scaled, dimensionless units. Never a stand-in
      letter like "L" or "T": a plot axis shows the unit.
+   - WAVES, HEAT, WAVE FUNCTIONS and anything spread out in space: add "grid" and "fields" (state may
+     then be {{}}). Python solves the partial differential equations on the grid:
+       "grid": {{"x": [0, 10], "boundary": "fixed"}}          add "y": [lo, hi] for two dimensions
+       "fields": {{"u": {{"initial": "exp(-(x-3)**2)", "label": "displacement", "unit": "m"}}, "v": 0}}
+       "equations": {{"u": "v", "v": "c**2*u_xx"}}            d/dt of every field, first order in time
+     Field expressions may use x (and y), t, params, state, fields and the derivatives u_x, u_xx (u_y, u_yy).
+     boundary: fixed (edge keeps its value), free (zero slope) or periodic; or per axis {{"x":..,"y":..}}.
+     Split complex fields into real and imaginary parts. Drive sources with smooth functions of x, y, t.
+     To let waves leave, damp near the edges: "- 6*Max(abs(x)-L,0)*v". Make barriers with a large damping
+     or a tall smooth potential. Resolve everything: at least 12 grid points per wavelength or pulse width
+     ("points" per axis: up to 401 in 1D, default 201; up to 201 in 2D, default 121). In 2D keep t_end to
+     a few domain crossings.
+     "derived" turns fields into series over time: {{"expr": "(v**2 + c**2*u_x**2)/2", "over": "integral"}}
+     (over: integral, max, min, argmax = the x of the maximum) or {{"expr": "u", "at": [5]}} (a probe
+     point, one coordinate per axis). Quantities, plots and invariants use those series, never a field.
+     Field invariants need rtol about 0.01. Typical checks: pulse speed (argmax, reduce slope), decay
+     rate of a mode (probe, reduce growth), conserved integral, amplitude ratio.
    - For chaotic systems add "converge_until": <time> to checks: solver accuracy is compared only up
      to then, before nearby trajectories separate.
    - reduce is one of max, min, final, initial, mean, growth (exponential rate of |expr| over the second
-     half of the run), period. A quantity without reduce is an expression of params only (theory).
+     half of the run), slope (straight-line rate of change), period. A quantity without reduce is an expression of params and
+     of quantities listed above it (theory).
+   - Tolerances: expect rtol at most 0.1, invariant rtol at most 0.05. Choose honest ones.
    - Include at least one expect check that compares something MEASURED from the run with theory, and an
      invariant whenever something is conserved. Use "atol" in expect when the theory value is 0.
    - Expressions: SymPy syntax using only declared names, t, numbers, + - * / ** ( ) and sin cos tan exp
-     log sqrt abs atan2 sinh cosh tanh Max Min sign pi. Names must not be Python keywords.
+     log sqrt abs atan2 sinh cosh tanh Max Min sign floor pi. Names must not be Python keywords.
 C. Neither ("model": null, "sim": null) only for questions with nothing that moves.
 
 "scene" (required with "sim"; optional with a model, which has its own): what the system looks like.
@@ -82,6 +102,13 @@ C. Neither ("model": null, "sim": null) only for questions with nothing that mov
    {{"type":"circle","center":[x,y],"radius":r,"dashed":true}}   {{"type":"anchor","at":[x,y]}} (a fixed support)
    {{"type":"disk","center":[x,y],"radius":r,"angle":"Omega*t"}}  (a turning disk or frame, with spokes)
    {{"type":"text","at":[x,y],"text":"separation {{sep:.2f}}"}}  (live values of state, derived, params, t)
+   {{"type":"curve","x":"x","y":"A*u"}}   a 1D field as a line (a string, a wave); scale its height with a
+     parameter so it is clearly visible, because x and y share one scale
+   {{"type":"curve","s":[0,1],"x":"...s...","y":"...s..."}}   any curve with its own parameter s (a field line,
+     a rope, a wall, a potential well)
+   {{"type":"heatmap","value":"u","map":"diverging|sequential"}}   a 2D field as colour, filling the grid
+     (diverging for signed waves, sequential for amounts such as temperature or |psi|^2); over a 1D grid
+     add "y": [lo, hi] to draw it as a coloured bar (a hot rod). List it first, so other items lie on top.
    colors: blue orange green red purple sky yellow grey white. Pick t_end, initial values and the view so
    the motion is clearly visible and stays on screen for the whole run.
    - Draw what an observer would see. If the system rotates or orbits, draw it in the lab frame: put the
@@ -99,6 +126,7 @@ LEVELS
 2. "figure": one static plot, or null if a plot would not help.
    With a model or sim: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T = {{T_sim:.3f}} s"],
                           "log": false}}
+   With fields, instead of series: {{"field": "u", "times": [0, 1, 2], "notes": []}}  (snapshots, up to 5)
    With neither: {{"expression": "SymPy syntax", "var": "x", "range": [lo, hi], "params": {{}},
                    "title": "what the plot shows, <= 8 words", "x_label": "...", "y_label": "..."}}
    Keep expressions simple: no re()/im() wrappers, use real-valued forms.
@@ -142,6 +170,47 @@ Return exactly:
 def planner_prompt(question: str, catalog: str) -> str:
     return (f"{PLANNER_CHARTER}\nAVAILABLE MODELS (JSON):\n{catalog}\n\n"
             f"THE LEARNER ASKED:\n{question}\n")
+
+
+def retry_prompt(prompt: str, plan: dict, problems: list[str]) -> str:
+    """Send a plan back: it broke the format, or its physics failed when it ran."""
+    return (f"{prompt}\nYOUR PREVIOUS PLAN:\n{json.dumps(plan)}\n\n"
+            "IT WAS REJECTED FOR:\n- " + "\n- ".join(problems)
+            + "\nFind the actual mistake: a wrong equation, theory formula, initial value, t_end or "
+              "grid. Do not weaken or drop a check to make it pass.\n"
+              "Return a corrected plan (the whole JSON object).")
+
+
+def change_prompt(prompt: str, plan: dict, request: str) -> str:
+    return (f"{prompt}\nYOU ALREADY MADE THIS PLAN:\n{json.dumps(plan)}\n\n"
+            f"THE LEARNER NOW ASKS FOR THIS CHANGE:\n{request}\n\n"
+            "Return the whole revised plan as one JSON object. Keep everything the change does "
+            "not touch, and make sure the prose still matches the physics.")
+
+
+def with_params(plan: dict, values: dict[str, float]) -> dict:
+    """The plan with new parameter values (a what-if)."""
+    plan = copy.deepcopy(plan)
+    if plan.get("sim"):
+        params = plan["sim"].setdefault("params", {})
+        known = set(params)
+    elif plan.get("model"):
+        from phy.models import REGISTRY
+
+        params = plan["params"] = plan.get("params") or {}
+        known = set(REGISTRY[plan["model"]].describe()["params"])
+    else:
+        raise ValueError("this run has no physics, so it has no parameters to change")
+    unknown = sorted(set(values) - known)
+    if unknown:
+        raise ValueError(f"no parameter {', '.join(unknown)}; this run has "
+                         f"{', '.join(sorted(known)) or 'none'}")
+    for name, value in values.items():
+        if plan.get("sim") and isinstance(params[name], dict):
+            params[name]["value"] = value
+        else:
+            params[name] = value
+    return plan
 
 
 # --------------------------------------------------------------------- #
@@ -234,6 +303,16 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
                           f"{max_seconds:.0f} s")
 
 
+def _profiles(ctx: _Context, figure: dict) -> None:
+    fields = ctx.meta.get("fields", {})
+    if figure["field"] not in fields:
+        ctx.errors.append(f"figure: field {figure['field']!r} not in {sorted(fields)}")
+    times = figure.get("times")
+    if not (isinstance(times, list) and 1 <= len(times) <= 5
+            and all(isinstance(v, (int, float)) for v in times)):
+        ctx.errors.append("figure: times must list 1 to 5 numbers")
+
+
 def _expression(ctx: _Context, where: str, spec: dict) -> None:
     """A no-physics figure: the expression must parse safely and every name needs a value."""
     from phy.sim import SpecError, parse
@@ -278,7 +357,8 @@ def physics_meta(plan: dict, model_meta: dict | None) -> tuple[dict | None, list
     scene = plan.get("scene")
     if scene is not None:
         names = set(meta.get("series", {})) | set(meta.get("params", {}))
-        errors += check_scene(scene, names)
+        errors += check_scene(scene, names, fields=meta.get("fields", ()),
+                              axes=meta.get("axes", ()))
         meta["has_scene"] = True
     elif sim:
         errors.append("scene is required with a sim: it is what the learner watches")
@@ -321,7 +401,10 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
         if not isinstance(figure, dict):
             ctx.errors.append("figure must be an object or null")
         elif has_physics:
-            ctx.series_list("figure", figure.get("series"))
+            if "field" in figure:
+                _profiles(ctx, figure)
+            else:
+                ctx.series_list("figure", figure.get("series"))
             if not isinstance(figure.get("log", False), bool):
                 ctx.errors.append("figure: log must be true or false")
             for note in figure.get("notes") or []:

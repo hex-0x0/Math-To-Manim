@@ -1,0 +1,273 @@
+{
+ "title": "Quantum tunnelling through a barrier",
+ "claim": "A quantum particle is a wave that leaks into a barrier instead of stopping dead at its edge, so some of it can come out the other side.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Wave packet hitting a barrier taller than its energy",
+  "params": {
+   "k0": {
+    "value": 2.0,
+    "unit": "",
+    "description": "packet wave number (energy k0^2/2)"
+   },
+   "sigma": {
+    "value": 3.0,
+    "unit": "",
+    "description": "packet width"
+   },
+   "x0": {
+    "value": -12.0,
+    "unit": "",
+    "description": "starting position of the packet"
+   },
+   "V0": {
+    "value": 3.0,
+    "unit": "",
+    "description": "barrier height scale (above the packet energy)"
+   },
+   "w": {
+    "value": 1.2,
+    "unit": "",
+    "description": "barrier width"
+   },
+   "d": {
+    "value": 0.4,
+    "unit": "",
+    "description": "softness of the barrier edges"
+   },
+   "S": {
+    "value": 20.0,
+    "unit": "",
+    "description": "display height scale for probability density"
+   },
+   "Vs": {
+    "value": 1.0,
+    "unit": "",
+    "description": "display scale for drawing the barrier"
+   }
+  },
+  "state": {},
+  "grid": {
+   "x": [
+    -30,
+    30
+   ],
+   "boundary": "fixed",
+   "points": 401
+  },
+  "fields": {
+   "a": {
+    "initial": "(2*pi*sigma**2)**(-0.25)*exp(-(x-x0)**2/(4*sigma**2))*cos(k0*x)",
+    "label": "real part of wave function",
+    "unit": ""
+   },
+   "b": {
+    "initial": "(2*pi*sigma**2)**(-0.25)*exp(-(x-x0)**2/(4*sigma**2))*sin(k0*x)",
+    "label": "imaginary part of wave function",
+    "unit": ""
+   }
+  },
+  "equations": {
+   "a": "-0.5*b_xx + V0*(tanh((x+w/2)/d)-tanh((x-w/2)/d))/2*b",
+   "b": "0.5*a_xx - V0*(tanh((x+w/2)/d)-tanh((x-w/2)/d))/2*a"
+  },
+  "derived": {
+   "norm": {
+    "expr": "a**2+b**2",
+    "over": "integral",
+    "label": "total probability",
+    "unit": ""
+   },
+   "P_right": {
+    "expr": "(1+tanh(x-3))/2*(a**2+b**2)",
+    "over": "integral",
+    "label": "probability beyond the barrier",
+    "unit": ""
+   },
+   "P_left": {
+    "expr": "(1-tanh(x+3))/2*(a**2+b**2)",
+    "over": "integral",
+    "label": "probability reflected",
+    "unit": ""
+   }
+  },
+  "quantities": {
+   "P_trans": {
+    "expr": "P_right",
+    "reduce": "final",
+    "unit": "",
+    "description": "probability found beyond the barrier at the end"
+   },
+   "P_refl": {
+    "expr": "P_left",
+    "reduce": "final",
+    "unit": "",
+    "description": "probability found back on the left at the end"
+   },
+   "P_total": {
+    "expr": "P_right+P_left",
+    "reduce": "final",
+    "unit": "",
+    "description": "probability outside the barrier at the end"
+   },
+   "kappa": {
+    "expr": "sqrt(2*(V0-k0**2/2))",
+    "unit": "",
+    "description": "decay rate of the wave inside a flat-topped barrier of height V0"
+   },
+   "T_plane": {
+    "expr": "1/(1+V0**2*sinh(sqrt(2*(V0-k0**2/2))*w)**2/(4*(k0**2/2)*(V0-k0**2/2)))",
+    "unit": "",
+    "description": "textbook transmission for a single-energy wave and a sharp-edged barrier"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "total probability is conserved",
+     "expr": "norm",
+     "rtol": 0.01
+    }
+   ],
+   "expect": [
+    {
+     "name": "transmitted plus reflected is nearly all the probability",
+     "value": "P_total",
+     "equals": "1",
+     "rtol": 0.03
+    }
+   ]
+  },
+  "t_end": 14
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "curve",
+    "s": [
+     -20,
+     20
+    ],
+    "x": "s",
+    "y": "Vs*(tanh((s+w/2)/d)-tanh((s-w/2)/d))/2",
+    "color": "orange"
+   },
+   {
+    "type": "curve",
+    "x": "x",
+    "y": "S*(a**2+b**2)",
+    "color": "sky"
+   },
+   {
+    "type": "text",
+    "at": [
+     -19.5,
+     4.6
+    ],
+    "text": "probability beyond barrier {P_right:.2f}"
+   }
+  ],
+  "view": [
+   -20,
+   20,
+   -0.5,
+   5
+  ]
+ },
+ "answer": {
+  "text": "A quantum particle is described by a wave, and a wave does not stop abruptly at a barrier. Inside the barrier it does not oscillate but dies away smoothly, falling off exponentially with distance. If the barrier is thin enough, some of that wave is still there at the far edge and carries on as a normal wave. The chance of finding the particle beyond it is not zero: here about {P_trans:.0%} gets through and about {P_refl:.0%} bounces back. Thicker or taller barriers make this chance fall steeply.",
+  "equation": "\\psi(x)\\propto e^{-\\kappa x},\\quad \\kappa=\\frac{\\sqrt{2m(V_0-E)}}{\\hbar}",
+  "numbers": [
+   "P_trans",
+   "P_refl",
+   "kappa",
+   "T_plane"
+  ]
+ },
+ "figure": {
+  "series": [
+   "P_right",
+   "P_left"
+  ],
+  "t_max": 14,
+  "notes": [
+   "Transmitted: {P_trans:.0%}",
+   "Reflected: {P_refl:.0%}"
+  ],
+  "log": false
+ },
+ "gif": {
+  "t_max": 14,
+  "speed": 2
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 14,
+   "speed": 1.5,
+   "caption": "A wave packet meets a barrier taller than its energy."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "P_right",
+    "P_left"
+   ],
+   "t_max": 14,
+   "marks": [],
+   "caption": "Part of the probability ends up beyond the barrier.",
+   "duration": 6,
+   "log": false
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "How can a particle pass a wall it cannot climb?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 14,
+   "speed": 1.5,
+   "caption": "The packet splits: most reflects, a part passes through."
+  },
+  {
+   "kind": "headline",
+   "text": "The particle is a wave, and waves leak."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\psi(x)",
+    "\\propto",
+    "e^{-\\kappa x}"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "Inside the barrier the wave fades, but does not vanish."
+  },
+  {
+   "kind": "value",
+   "text": "About {P_trans:.0%} of the probability gets through",
+   "caption": "Thin barrier, so enough wave survives to the far side."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "P_right",
+    "P_left"
+   ],
+   "t_max": 14,
+   "marks": [],
+   "caption": "Probability beyond the barrier rises as the packet arrives.",
+   "duration": 6,
+   "log": false
+  },
+  {
+   "kind": "headline",
+   "text": "Tunnelling is a wave reaching the other side."
+  }
+ ]
+}

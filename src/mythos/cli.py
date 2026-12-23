@@ -1,8 +1,10 @@
 """The math-to-manim-mythos command line.
 
-    m2m ask "why does a pendulum slow down?"      # level 1: a checked text answer
-    m2m more                                     # next level: plot, gif, video, explainer
-    m2m ask "..." --to gif                       # straight to a level
+    m2m "why does a pendulum slow down?"          # text, then offers each next level
+    m2m "..." --to gif                           # straight to a level
+    m2m more                                     # next level for the last run
+    m2m change zeta=0.5                          # what if? (no model call)
+    m2m change "show two pendulums"              # revise it in words
     math-to-manim-mythos run "explain quantum field theory" --render -q m
     math-to-manim-mythos run "the heat equation" --offline
     math-to-manim-mythos runs                # list on-disk runs
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 
 from mythos import __version__
@@ -107,7 +110,7 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     return 1 if manifest.get("render_error") else 0
 
 
-def _show(run_dir, manifest: dict, before: dict) -> None:
+def _show(run_dir, manifest: dict, before: dict, hint: bool = True) -> None:
     """Print the answer (when it is new) and every output this call added."""
     from pathlib import Path
 
@@ -123,8 +126,85 @@ def _show(run_dir, manifest: dict, before: dict) -> None:
         print(f"{level:<10} (none planned for this question)")
     nxt = next_level(manifest)
     sys.stdout.flush()
-    if nxt:
+    if nxt and hint:
         print(f"\nmore: m2m more {run_dir}   # next level: {nxt}", file=sys.stderr)
+
+
+def _existing(manifest: dict) -> dict:
+    """Outputs still on disk (a deleted one is rendered again, so it counts as new)."""
+    from pathlib import Path
+
+    return {level: path for level, path in manifest.get("outputs", {}).items()
+            if Path(path).exists()}
+
+
+def _ask_run_dir(target: str | None):
+    from pathlib import Path
+
+    from mythos.lesson.runner import default_ask_dir, latest_run
+
+    if target in (None, "last"):
+        return latest_run()
+    for path in (Path(target), default_ask_dir() / target):
+        if (path / "manifest.json").exists():
+            return path
+    raise SystemExit(f"no ask run {target!r} (see: m2m runs)")
+
+
+_ASSIGN = re.compile(r"([A-Za-z_]\w*)=(\S+)")
+
+
+def _parse_change(words: list[str]) -> tuple[dict[str, float], str | None]:
+    """``k=2 m=0.5`` sets parameters; anything else is a request in words."""
+    pairs = [_ASSIGN.fullmatch(w) for w in " ".join(words).split()]
+    if pairs and all(pairs):
+        try:
+            return {p[1]: float(p[2]) for p in pairs}, None
+        except ValueError as exc:
+            raise ValueError(f"parameter values must be numbers: {exc}") from None
+    return {}, " ".join(words)
+
+
+def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
+    """At a terminal: offer the next level, a what-if or a change until the user stops."""
+    from mythos.lesson.runner import LEVELS, next_level
+
+    while True:
+        nxt = next_level(manifest)
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        example = next(iter((plan.get("sim") or {}).get("params") or plan.get("params") or []), None)
+        offer = [f"Enter = {nxt}"] if nxt else []
+        offer += [lv for lv in LEVELS[LEVELS.index(nxt) + 1:]] if nxt else []
+        offer += [f"{example}=<value>"] if example else []
+        print(f"\n[{' | '.join([*offer, 'describe a change', 'q'])}]", file=sys.stderr)
+        try:
+            reply = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            return
+        if reply in ("q", "quit", "exit") or (not reply and not nxt):
+            return
+        try:
+            if not reply or reply in LEVELS:
+                before = _existing(manifest)
+                manifest = runner.more(run_dir, to=reply or None, quality=quality)
+            elif "=" not in reply and " " not in reply:
+                print(f"{reply!r}? Type a level, name=value, a change in a few words, or q.",
+                      file=sys.stderr)
+                continue
+            else:
+                params, request = _parse_change([reply])
+                before = {}
+                run_dir, manifest = runner.change(run_dir, params=params, request=request,
+                                                  quality=quality)
+        except (ValueError, RuntimeError) as exc:  # say what went wrong and keep going
+            print(f"error: {exc}", file=sys.stderr)
+            continue
+        _show(run_dir, manifest, before, hint=False)
+
+
+def _interactive(args: argparse.Namespace) -> bool:
+    return args.to is None and sys.stdin.isatty() and sys.stdout.isatty()
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
@@ -138,26 +218,42 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     if not prompt:
         raise SystemExit("a question (or --plan-file) is required")
     runner = AskRunner(command=args.command, model=args.model, timeout=args.timeout)
-    run_dir, manifest = runner.ask(prompt, to=args.to, quality=args.quality, plan=plan)
-    _show(run_dir, manifest, {})
+    talk = _interactive(args)
+    try:
+        run_dir, manifest = runner.ask(prompt, to=args.to or "text", quality=args.quality,
+                                       plan=plan)
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"error: {exc}") from None
+    _show(run_dir, manifest, {}, hint=not talk)
+    if talk:
+        _climb_prompt(runner, run_dir, manifest, args.quality)
     return 0
 
 
 def _cmd_more(args: argparse.Namespace) -> int:
-    from pathlib import Path
+    from mythos.lesson.runner import AskRunner
 
-    from mythos.lesson.runner import AskRunner, latest_run
-
-    run_dir = latest_run() if args.run in (None, "last") else Path(args.run)
-    if not run_dir.exists():
-        from mythos.lesson.runner import default_ask_dir
-
-        run_dir = default_ask_dir() / args.run
-    before = {level: path for level, path in
-              json.loads((run_dir / "manifest.json").read_text()).get("outputs", {}).items()
-              if Path(path).exists()}  # a deleted output is re-rendered, so report it
-    manifest = AskRunner().more(run_dir, to=args.to, quality=args.quality)
+    run_dir = _ask_run_dir(args.run)
+    before = _existing(json.loads((run_dir / "manifest.json").read_text(encoding="utf-8")))
+    try:
+        manifest = AskRunner().more(run_dir, to=args.to, quality=args.quality)
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"error: {exc}") from None
     _show(run_dir, manifest, before)
+    return 0
+
+
+def _cmd_change(args: argparse.Namespace) -> int:
+    from mythos.lesson.runner import AskRunner
+
+    runner = AskRunner(command=args.command, model=args.model, timeout=args.timeout)
+    try:
+        params, request = _parse_change(args.change)
+        run_dir, manifest = runner.change(_ask_run_dir(args.run), params=params, request=request,
+                                          to=args.to, quality=args.quality)
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"error: {exc}") from None
+    _show(run_dir, manifest, {})
     return 0
 
 
@@ -176,10 +272,23 @@ def _cmd_gif(args: argparse.Namespace) -> int:
 
 
 def _cmd_runs(args: argparse.Namespace) -> int:
-    from mythos.service import MythosService
+    if args.film:
+        from mythos.service import MythosService
 
-    summaries = MythosService().list_runs(limit=args.limit)
-    print(json.dumps(summaries, indent=2))
+        print(json.dumps(MythosService().list_runs(limit=args.limit), indent=2))
+        return 0
+    from mythos.lesson.runner import default_ask_dir
+
+    manifests = sorted(default_ask_dir().glob("*/manifest.json"), reverse=True)[:args.limit]
+    if not manifests:
+        print(f"no ask runs in {default_ask_dir()}", file=sys.stderr)
+    for path in manifests:
+        m = json.loads(path.read_text(encoding="utf-8"))
+        level = (list(m.get("outputs") or {}) or ["-"])[-1]
+        note = " ".join(f"{k}={v:g}" for k, v in (m.get("changed_params") or {}).items()) \
+            or m.get("change_request") or ""
+        print(f"{path.parent.name}\n    {m.get('status', 'unfinished'):<10} {level:<10} "
+              f"{m.get('question', '')}" + (f"  [{note}]" if note else ""))
     return 0
 
 
@@ -241,8 +350,9 @@ def build_parser() -> argparse.ArgumentParser:
     ask = sub.add_parser(
         "ask", help="Answer a question at a level: text, plot, gif, video or explainer")
     ask.add_argument("prompt", nargs="?", default=None)
-    ask.add_argument("--to", default="text", choices=levels,
-                     help="highest level to make now (default text); every lower one is made too")
+    ask.add_argument("--to", default=None, choices=levels,
+                     help="highest level to make now; every lower one is made too. Without it "
+                          "you get the text, and at a terminal are offered the next levels")
     ask.add_argument("--plan-file", default=None,
                      help="use this plan instead of calling the model")
     ask.add_argument("-q", "--quality", default="l", choices=list("lmhpk"),
@@ -260,6 +370,19 @@ def build_parser() -> argparse.ArgumentParser:
                       help="level to reach (default: the next one)")
     more.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
     more.set_defaults(func=_cmd_more)
+
+    change = sub.add_parser(
+        "change", help="New run from a saved one: k=2 (no model call) or a change in words")
+    change.add_argument("change", nargs="+",
+                        help="parameter values (k=2 m=0.5) or a request in words")
+    change.add_argument("--run", default=None, help="run id, path or 'last' (default)")
+    change.add_argument("--to", default=None, choices=levels,
+                        help="level to render (default: the level the saved run reached)")
+    change.add_argument("-q", "--quality", default="l", choices=list("lmhpk"))
+    change.add_argument("--model", default=DEFAULT_MODEL)
+    change.add_argument("--command", default=DEFAULT_COMMAND)
+    change.add_argument("--timeout", type=float, default=600.0)
+    change.set_defaults(func=_cmd_change)
 
     resume = sub.add_parser(
         "resume", help="Continue an earlier math-profile run from its saved files")
@@ -279,8 +402,9 @@ def build_parser() -> argparse.ArgumentParser:
     resume.add_argument("--max-repairs", type=int, default=3)
     resume.set_defaults(func=_cmd_resume)
 
-    runs = sub.add_parser("runs", help="List on-disk runs, newest first")
+    runs = sub.add_parser("runs", help="List ask runs, newest first")
     runs.add_argument("--limit", type=int, default=20)
+    runs.add_argument("--film", action="store_true", help="list film runs instead (JSON)")
     runs.set_defaults(func=_cmd_runs)
 
     doctor = sub.add_parser(
@@ -323,6 +447,11 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # m2m "why is the sky blue?" is short for m2m ask "...". Only text with a
+    # space counts, so a mistyped command is still an error, not a model call.
+    if argv and not argv[0].startswith("-") and " " in argv[0].strip():
+        argv.insert(0, "ask")
     args = build_parser().parse_args(argv)
     return args.func(args)
 

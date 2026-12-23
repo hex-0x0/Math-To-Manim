@@ -75,6 +75,12 @@ def y_label(result: Result, keys: Sequence[str]) -> str:
     return ", ".join(units) or "value"
 
 
+def time_label(result: Result) -> str:
+    """phy models run in seconds; a simulation says its unit, or none for scaled units."""
+    unit = result.spec.describe()["time_unit"] if hasattr(result, "spec") else "s"
+    return f"time ({unit})" if unit else "time"
+
+
 def _plot_series(ax, result: Result, keys: Sequence[str], upto: int | None = None,
                  mirror_envelopes: bool = True):
     lines = {}
@@ -84,7 +90,7 @@ def _plot_series(ax, result: Result, keys: Sequence[str], upto: int | None = Non
         lines[k], = ax.plot(t, s.values[:upto], label=s.label, **style)
         if mirror_envelopes and "envelope" in k and s.unit == "rad":
             ax.plot(t, -s.values[:upto], **style)
-    ax.set_xlabel("time (s)")
+    ax.set_xlabel(time_label(result))
     ax.set_ylabel(y_label(result, keys))
     return lines
 
@@ -117,7 +123,7 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
                 signed |= bool(np.min(v) < 0)
                 ax.plot(result.t[:upto], np.abs(v), label=result.series[k].label, **style)
             ax.set_yscale("log")
-            ax.set_xlabel("time (s)")
+            ax.set_xlabel(time_label(result))
             unit = y_label(result, keys)
             ax.set_ylabel(f"|{unit}| (log scale)" if signed else f"{unit} (log scale)")
         else:
@@ -133,6 +139,47 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
         fig.savefig(out)
         plt.close(fig)
     _write_stamp(out, result.stamp() | {"kind": "plot", "series": list(keys)})
+    return out
+
+
+def profiles(result: Result, name: str, times: Sequence[float], out: Path, *,
+             title: str | None = None, notes: Sequence[str] = (), force: bool = False) -> Path:
+    """A solved field at several times: one line each in 1D, one map each in 2D."""
+    _gate(result, force)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    values, axes = result.space.values[name], result.space.grid.axes
+    info = result.spec.describe()["fields"][name]
+    label = info["label"] + (f" ({info['unit']})" if info["unit"] else "")
+    picks = [int(np.argmin(np.abs(result.t - when))) for when in times]
+    with plt.rc_context(STYLE):
+        if "y" in axes:
+            fig, panels = plt.subplots(1, len(picks), figsize=(1.5 + 3.4 * len(picks), 4.0),
+                                       squeeze=False, layout="constrained")
+            top = float(np.max(np.abs(values[picks]))) or 1.0
+            signed = bool(np.min(values[picks]) < 0)
+            for ax, k in zip(panels[0], picks):
+                image = ax.imshow(values[k], origin="lower", cmap="RdBu_r" if signed else "inferno",
+                                  vmin=-top if signed else 0, vmax=top,
+                                  extent=[*axes["x"][[0, -1]], *axes["y"][[0, -1]]])
+                ax.set(title=f"t = {result.t[k]:.3g}", xlabel="x", ylabel="y")
+                ax.grid(False)
+            fig.colorbar(image, ax=panels[0], label=label, shrink=0.8)
+            fig.suptitle(title or result.spec.title)
+        else:
+            fig, ax = plt.subplots(figsize=(9, 4.5), layout="constrained")
+            shades = plt.get_cmap("viridis")(np.linspace(0.0, 0.85, len(picks)))
+            for k, shade in zip(picks, shades):
+                ax.plot(axes["x"], values[k], color=shade, lw=1.8, label=f"t = {result.t[k]:.3g}")
+            ax.set(title=title or result.spec.title, xlabel="x", ylabel=label)
+            ax.legend(loc="upper right")
+        if notes:
+            fig.supxlabel("   ".join(notes), fontsize=10)
+        _watermark(fig, result)
+        fig.savefig(out)
+        plt.close(fig)
+    _write_stamp(out, result.stamp() | {"kind": "profiles", "field": name,
+                                        "times": [float(result.t[k]) for k in picks]})
     return out
 
 
