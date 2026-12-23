@@ -30,6 +30,8 @@ from scipy.integrate import solve_ivp
 from phy.checks import Check, all_passed, close, conserved
 from phy.fields import (OVER, Grid, Space, check_grid, derivative_names, names_in)
 from phy.models.base import Quantity, Series
+from phy.swarm import OVER as OVER_BODIES
+from phy.swarm import RANDOM, Crowd, Swarm, check_swarm, reserved
 
 FUNCTIONS = {
     "sin": sp.sin, "cos": sp.cos, "tan": sp.tan, "exp": sp.exp, "log": sp.log,
@@ -46,6 +48,9 @@ MAX_SOLVE_SECONDS = 120.0
 #: Most jumps (bounces, collisions) in one run.
 MAX_EVENTS = 500
 #: Largest change allowed when a field is solved again on half the grid.
+MAX_SWARM_CHANGE = {"exact": 1e-2, "noisy": 0.05}  # for a swarm, without and with noise
+#: Time steps between two samples when a swarm has noise.
+NOISE_STEPS = 20
 MAX_GRID_CHANGE = {1: 0.05, 2: 0.15}
 _SAFE_CHARS = re.compile(r"^[A-Za-z0-9_+\-*/^()., ]*$")
 _NAME = re.compile(r"(?<![\w.])[A-Za-z_]\w*")
@@ -108,6 +113,7 @@ class SimSpec:
     fields: dict[str, Any] = field(default_factory=dict)
     grid: dict | None = None
     events: list[dict] = field(default_factory=list)
+    swarm: dict | None = None
     raw: dict = field(repr=False, default_factory=dict)
 
     @classmethod
@@ -135,6 +141,7 @@ class SimSpec:
             fields=dict(spec.get("fields") or {}),
             grid=spec.get("grid"),
             events=list(spec.get("events") or []),
+            swarm=spec.get("swarm"),
             raw=spec,
         )
 
@@ -154,6 +161,7 @@ class SimSpec:
             "fields": {k: {"label": _entry(v, "initial").get("label", k),
                            "unit": _entry(v, "initial").get("unit", "")}
                        for k, v in self.fields.items()},
+            "swarm": reserved(self.swarm)[:-len(RANDOM)] if self.swarm else [],
             "axes": [a for a in ("x", "y") if a in (self.grid or {})],
             "time_unit": str(self.raw.get("time_unit") or ""),
             "has_rig": False,
@@ -180,9 +188,13 @@ def check_spec(spec: Any) -> list[str]:
     derived = spec.get("derived") or {}
     quantities = spec.get("quantities") or {}
     fields = spec.get("fields") or {}
-    if not isinstance(state, dict) or not isinstance(fields, dict) or not (state or fields):
+    swarm = spec.get("swarm")
+    if not isinstance(state, dict) or not isinstance(fields, dict) \
+            or not (state or fields or swarm):
         return ["sim.state must name at least one state variable with its initial value "
-                "(or sim.fields at least one field)"]
+                "(or sim.fields at least one field, or sim.swarm a crowd of bodies)"]
+    if swarm and (fields or spec.get("events")):
+        return ["sim.swarm cannot be combined with fields or events"]
     axes: set[str] = set()
     if fields:
         problems = check_grid(spec.get("grid"))
@@ -191,7 +203,8 @@ def check_spec(spec: Any) -> list[str]:
         axes = {a for a in ("x", "y") if a in spec["grid"]}
     grads = derivative_names(fields, axes)
     declared = (list(params) + list(state) + list(derived) + list(quantities) + list(fields)
-                + sorted(axes) + sorted(grads))
+                + sorted(axes) + sorted(grads)
+                + (reserved(swarm) if isinstance(swarm, dict) else []))
     clash = sorted({n for n in declared if declared.count(n) > 1 or n in _RESERVED
                     or not re.fullmatch(r"[A-Za-z_]\w*", n)})
     if clash:
@@ -233,7 +246,15 @@ def check_spec(spec: Any) -> list[str]:
             errors.append(f"{where}: direction must be down or up")
         for name, text in jump.items():
             need(f"{where}.set.{name}", text, now)
-    over_grid = (series_names - set(derived)) | set(fields) | axes | grads
+    bodies: set[str] = set()
+    if swarm:
+        reach = {"params": p_names, "now": now}
+        problems = check_swarm(swarm, _initial, lambda where, text, scope, extra:
+                               need(where, text, reach[scope] | extra))
+        errors += problems
+        if not problems:
+            bodies = set(swarm["state"]) | set(swarm.get("pair") or {}) | {"i", "N"}
+    over_grid = bodies | (series_names - set(derived)) | set(fields) | axes | grads
     for name, rhs in equations.items():
         need(f"sim.equations.{name}", rhs,
              over_grid if name in fields else series_names - set(derived))
@@ -243,10 +264,11 @@ def check_spec(spec: Any) -> list[str]:
             need(where, d.get("expr"), series_names - set(derived))
             continue
         need(where, d.get("expr"), over_grid)
-        if not fields:
-            errors.append(f"{where}: over/at need sim.fields")
-        elif "over" in d and d["over"] not in OVER:
-            errors.append(f"{where}: over must be one of {OVER}")
+        allowed = OVER_BODIES if swarm else OVER
+        if not (fields or swarm) or (swarm and "at" in d):
+            errors.append(f"{where}: at needs sim.fields; over needs sim.fields or sim.swarm")
+        elif "over" in d and d["over"] not in allowed:
+            errors.append(f"{where}: over must be one of {allowed}")
         elif "at" in d:
             if not isinstance(d["at"], list) or len(d["at"]) != len(axes):
                 errors.append(f"{where}: at must give one coordinate per axis")
@@ -305,7 +327,7 @@ class SimResult:
     series: dict[str, Series]
     quantities: dict[str, Quantity]
     checks: list[Check]
-    space: Space | None = None
+    space: Space | Crowd | None = None
     model: str = "sim"
     kind: str = "simulated"
 
@@ -332,26 +354,34 @@ class SimResult:
         }
 
 
-def _lambda(expr: sp.Expr, names: list[str]):
+def _lambda(expr: sp.Expr | list[sp.Expr], names: list[str]):
     # SymPy prints Max/Min as amax((a, b)), which cannot mix arrays with numbers.
-    expr = expr.replace(sp.Max, sp.Function("vmax")).replace(sp.Min, sp.Function("vmin"))
+    many = isinstance(expr, list)
+    exprs = [e.replace(sp.Max, sp.Function("vmax")).replace(sp.Min, sp.Function("vmin"))
+             for e in (expr if many else [expr])]
     helpers = {"vmax": lambda *a: functools.reduce(np.maximum, a),
                "vmin": lambda *a: functools.reduce(np.minimum, a)}
-    return sp.lambdify([sp.Symbol(n) for n in names], expr, [helpers, "numpy"])
+    return sp.lambdify([sp.Symbol(n) for n in names], exprs if many else exprs[0], [helpers, "numpy"],
+                       cse=many)
 
 
 def compile_expr(text: Any, names) -> tuple[Any, list[str]]:
-    """A numpy function of the names ``text`` uses, and those names in order."""
+    """A numpy function of the names ``text`` uses, and those names in order.
+
+    A list of texts gives one function returning a list, sharing common parts.
+    """
     used = sorted(names_in(text) & set(names))
+    if isinstance(text, list):
+        return _lambda([parse(part, set(names)) for part in text], used), used
     return _lambda(parse(text, set(names)), used), used
 
 
-def on_grid(text: Any, scalars: dict[str, Any], space: Space, n: int) -> np.ndarray:
-    """``text`` at every time and grid point: an (n, *grid.shape) array."""
+def on_grid(text: Any, scalars: dict[str, Any], space: Space | Crowd, n: int) -> np.ndarray:
+    """``text`` at every time and grid point (or body): an (n, *shape) array."""
     env = space.env(scalars, str(text))
     fn, used = compile_expr(text, set(env))
     return np.broadcast_to(np.asarray(fn(*[env[k] for k in used]), dtype=float),
-                           (n, *space.grid.shape))
+                           (n, *space.shape))
 
 
 def _evaluate(text: Any, env: dict[str, Any], n: int) -> np.ndarray:
@@ -402,7 +432,7 @@ class _Solution:
     ok: bool
     message: str
     state: np.ndarray               # (state variables, times)
-    space: Space | None = None
+    space: Space | Crowd | None = None
     events: list[float] = field(default_factory=list)  # when the state jumped
 
 
@@ -556,6 +586,10 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
             used = sorted(str(symbol) for symbol in expr.free_symbols)
             compiled.append((_lambda(expr, used), used))
             wanted |= set(compiled[-1][1]) & grads
+    swarm = None
+    if spec.swarm:
+        swarm = Swarm.build(spec.swarm, params, set(order), compile_expr, _initial)
+        y0 = np.concatenate([y0, swarm.start.ravel()])
     deadline = time.thread_time() + MAX_SOLVE_SECONDS
 
     def f(t, y):
@@ -563,6 +597,9 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
             raise _TooSlow
         args = list(y[:k]) + pvals + [t]
         out = [float(g(*args)) for g in rhs]
+        if swarm:
+            env = swarm.env(dict(zip(order, args)), y[k:].reshape(swarm.start.shape))
+            return np.concatenate([out, swarm.rates(env).ravel()])
         if not fields:
             return out
         values = {f: y[k + i * size:k + (i + 1) * size].reshape(grid.shape)
@@ -581,6 +618,17 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
         except _TooSlow:
             return _Solution(False, _TOO_SLOW, np.empty((k, 0)))
 
+    if swarm and swarm.noise:
+        try:
+            with np.errstate(all="ignore"):
+                path = _random_walk(swarm, f, order, list(params.values()), np.asarray(y0), t_eval,
+                                    int(spec.swarm.get("seed", 1)), coarse)
+        except _TooSlow:
+            return _Solution(False, _TOO_SLOW, np.empty((k, 0)))
+        ok = bool(np.all(np.isfinite(path)))
+        return _Solution(ok, "" if ok else "the motion ran away to infinity", path[:k],
+                         _crowd(swarm, path[k:]) if ok else None)
+
     # LSODA switches to an implicit method when diffusion makes the grid stiff.
     method = "LSODA" if fields and len(grid.axes) == 1 else "DOP853"
     try:
@@ -594,12 +642,46 @@ def _integrate(spec: SimSpec, params: dict[str, float], t_eval: np.ndarray, rtol
     if fields and ok:
         space = Space(grid, {f: sol.y[k + i * size:k + (i + 1) * size].T.reshape(-1, *grid.shape)
                              for i, f in enumerate(fields)})
+    if swarm and ok:
+        space = _crowd(swarm, sol.y[k:])
     return _Solution(ok, sol.message, sol.y[:k], space)
+
+
+def _crowd(swarm: Swarm, path: np.ndarray) -> Crowd:
+    blocks = path.reshape(len(swarm.names), swarm.count, -1)
+    return Crowd(swarm, {name: blocks[j].T for j, name in enumerate(swarm.names)})
+
+
+def _random_walk(swarm: Swarm, f, order: list[str], pvals: list[float], y: np.ndarray,
+                 t_eval: np.ndarray, seed: int, coarse: bool) -> np.ndarray:
+    """Euler-Maruyama steps. ``coarse`` takes half as many along the same random path,
+    so comparing the two shows the error of the step and not a different draw."""
+    rng = np.random.default_rng(seed + 1)
+    k = len(y) - swarm.start.size
+    names = order[:k]
+    h = float(t_eval[1] - t_eval[0]) / NOISE_STEPS
+    merge = 2 if coarse else 1
+    out = np.empty((len(y), len(t_eval)))
+    out[:, 0] = y
+    for j in range(1, len(t_eval)):
+        now = float(t_eval[j - 1])
+        for _ in range(NOISE_STEPS // merge):
+            walk = np.sqrt(h) * sum(rng.standard_normal(swarm.start.shape) for _ in range(merge))
+            outer = dict(zip(names, y[:k])) | dict(zip(order[k:], [*pvals, now]))
+            env = swarm.env(outer, y[k:].reshape(swarm.start.shape))
+            step = np.asarray(f(now, y)) * h * merge
+            step[k:] += swarm.kick(env, walk).ravel()
+            y = y + step
+            now += h * merge
+        out[:, j] = y
+    return out
 
 
 def _samples(spec: SimSpec) -> int:
     if spec.fields:
         return 240 if "y" in spec.grid else 600
+    if spec.swarm:
+        return 600
     return int(min(8000, max(1500, 200 * spec.t_end)))
 
 
@@ -608,31 +690,40 @@ def _converges(spec: SimSpec, params: dict[str, float], t: np.ndarray, fine: _So
     # Chaotic motion separates from any perturbation, so a spec may limit this
     # comparison to the time before nearby trajectories diverge.
     until = min(spec.converge_until or spec.t_end, spec.t_end)
-    upto = t <= until + 1e-12
+    upto = t <= max(until, t[1]) + 1e-12  # solve no further than is compared
     limit = f" (to t = {until:g})" if until < spec.t_end else ""
-    if not spec.fields:
+    noisy = bool(spec.swarm and spec.swarm.get("noise"))
+    if noisy:
+        name = "half the time step does not change the motion" + limit
+        rough = _integrate(spec, params, t[upto], rtol=1e-5, coarse=True)
+        allowed = MAX_SWARM_CHANGE["noisy"]
+    elif spec.swarm:
         name = "tighter solver tolerance does not change the motion" + limit
-        rough = _integrate(spec, params, t, rtol=1e-7)
+        rough = _integrate(spec, params, t[upto], rtol=1e-5)
+        allowed = MAX_SWARM_CHANGE["exact"]
+    elif not spec.fields:
+        name = "tighter solver tolerance does not change the motion" + limit
+        rough = _integrate(spec, params, t[upto], rtol=1e-7)
         allowed = 1e-4
     else:
         name = "a grid twice as fine does not change the fields" + limit
-        rough = _integrate(spec, params, t, rtol=1e-5, coarse=True)
+        rough = _integrate(spec, params, t[upto], rtol=1e-5, coarse=True)
         allowed = MAX_GRID_CHANGE[len(fine.space.grid.axes)]
     if not rough.ok:
         return Check(name, False, rough.message)
     change = 0.0
     if spec.state:
         # At a jump the two runs differ for the instant between their event times.
-        near = np.zeros_like(upto)
+        near = np.zeros(int(upto.sum()), dtype=bool)
         for when in rough.events + fine.events:
-            near |= np.abs(t - when) <= 1e-4 * spec.t_end
-        a, b = rough.state[:, upto & ~near], fine.state[:, upto & ~near]
+            near |= np.abs(t[upto] - when) <= 1e-4 * spec.t_end
+        a, b = rough.state[:, ~near], fine.state[:, upto][:, ~near]
         scale = np.maximum(np.max(np.abs(b), axis=1, keepdims=True), 1e-12)
         change = float(np.max(np.abs(a - b) / scale))
-    for f in spec.fields:
+    for f in fine.space.values if fine.space else ():
         every = (slice(None),) + (slice(None, None, 2),) * len(fine.space.grid.axes)
         b = fine.space.values[f][every][upto]
-        a = rough.space.values[f][upto]
+        a = rough.space.values[f]
         space = tuple(range(1, b.ndim))
         size = max(float(np.sqrt(np.mean(b ** 2, axis=space)).max()), 1e-12)
         change = max(change, float(np.sqrt(np.mean((a - b) ** 2, axis=space)).max()) / size)
@@ -640,8 +731,23 @@ def _converges(spec: SimSpec, params: dict[str, float], t: np.ndarray, fine: _So
                  f"max relative change {change:.2e} (allowed {allowed:g})")
 
 
-def run(spec: SimSpec | dict) -> SimResult:
-    """Integrate the spec and run every check."""
+def theory(spec: SimSpec, name: str, changed: dict[str, float]) -> float | None:
+    """A quantity that needs no simulation, with some parameters changed. None if it does."""
+    known = {k: float(v["value"]) for k, v in spec.params.items()} | changed
+    for key, q in spec.quantities.items():
+        if not q.get("reduce") and names_in(q["expr"]) - set(FUNCTIONS) <= set(known):
+            known[key] = _scalar(q["expr"], known)
+        if key == name:
+            break
+    return known.get(name)
+
+
+def run(spec: SimSpec | dict, *, expect: bool = True) -> SimResult:
+    """Integrate the spec and run every check.
+
+    ``expect=False`` leaves out the expect checks, for a parameter sweep: they
+    may hold only at the spec's own values, and the sweep draws the theory anyway.
+    """
     if isinstance(spec, dict):
         spec = SimSpec.from_dict(spec)
     params = {k: float(v["value"]) for k, v in spec.params.items()}
@@ -649,7 +755,7 @@ def run(spec: SimSpec | dict) -> SimResult:
     t = np.linspace(0.0, spec.t_end, n)
     checks: list[Check] = []
 
-    fine = _integrate(spec, params, t, rtol=1e-10 if not spec.fields
+    fine = _integrate(spec, params, t, rtol=1e-6 if spec.swarm else 1e-10 if not spec.fields
                       else 1e-6 if "y" in spec.grid else 1e-8)
     checks.append(Check("the solver reaches t_end with finite values", fine.ok,
                         fine.message if not fine.ok else f"{n} samples to t = {spec.t_end:g}"
@@ -667,7 +773,7 @@ def run(spec: SimSpec | dict) -> SimResult:
         if "over" in d or "at" in d:
             values = on_grid(d["expr"], base, fine.space, n)
             if "over" in d:
-                env[name] = fine.space.grid.over(d["over"], values)
+                env[name] = fine.space.over(d["over"], values)
             else:
                 env[name] = fine.space.grid.probe(values, [_scalar(c, params) for c in d["at"]])
         else:
@@ -697,7 +803,7 @@ def run(spec: SimSpec | dict) -> SimResult:
         checks.append(conserved(inv.get("name") or f"{inv['expr']} is conserved", values,
                                 rtol=float(inv.get("rtol", 1e-6))))
     q_env = params | {k: q.value for k, q in quantities.items()}
-    for ex in spec.expect:
+    for ex in spec.expect if expect else ():
         value = quantities[ex["value"]].value
         expected = _scalar(ex["equals"], q_env)
         name = ex.get("name") or f"{ex['value']} matches {ex['equals']}"

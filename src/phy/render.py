@@ -142,6 +142,116 @@ def plot(result: Result, keys: Sequence[str], out: Path, *, title: str | None = 
     return out
 
 
+CHARTS = ("sweep", "histogram", "against", "field")
+
+
+def chart_data(result: Result, figure: dict, solve=None) -> dict:
+    """The curves of a figure whose x axis is not time, ready for any renderer.
+
+    * ``sweep``: a quantity (and its theory) for many values of one parameter;
+      ``solve(value)`` gives the quantities there, or None if its checks fail.
+    * ``histogram``: how an expression is spread over a swarm, with its theory.
+    * ``against``: series drawn against another series, e.g. a phase portrait.
+    * ``field``: a 1D field at several times.
+    """
+    lines, notes = [], []
+
+    def line(x, y, label="", style="line"):
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        step = max(1, len(x) // 1500)
+        lines.append({"x": x[::step].tolist(), "y": y[::step].tolist(), "label": label,
+                      "style": style})
+
+    def named(label, unit):
+        return f"{label} ({unit})" if unit else label
+
+    if "sweep" in figure:
+        name, quantity, theory = figure["sweep"], figure["quantity"], figure.get("theory")
+        values = np.linspace(*figure["range"], int(figure.get("points", 25)))
+        solved = [(v, q) for v in values if (q := solve(float(v))) is not None]
+        if len(solved) < max(3, len(values) // 2):
+            raise RuntimeError(f"the sweep over {name}: checks failed at "
+                               f"{len(values) - len(solved)} of {len(values)} values")
+        if len(solved) < len(values):
+            notes.append(f"{len(values) - len(solved)} of {len(values)} values left out: "
+                         "their checks failed")
+        x = [v for v, _ in solved]
+        if theory:
+            from phy.sim import theory as from_formula
+
+            fine = np.linspace(*figure["range"], 150)
+            curve = ([from_formula(result.spec, theory, {name: float(v)}) for v in fine]
+                     if hasattr(result, "spec") else [None])
+            if None in curve:  # it needs the simulation, so it is known only at the points
+                line(x, [q[theory].value for _, q in solved], "theory")
+            else:
+                line(fine, curve, "theory")
+        line(x, [q[quantity].value for _, q in solved], "simulated", "points")
+        info = solved[0][1][quantity]
+        about = result.spec.params.get(name, {}) if hasattr(result, "spec") else {}
+        x_label = named(about.get("description") or name, about.get("unit", ""))
+        y_label_ = named(info.description, "" if info.unit in ("1", "dimensionless") else info.unit)
+    elif "histogram" in figure:
+        from phy.sim import compile_expr, on_grid
+
+        values = on_grid(figure["histogram"], result.namespace(), result.space, len(result.t))
+        window = ((result.t >= figure.get("from", result.t[-1]))
+                  & (result.t <= figure.get("to", result.t[-1])))
+        values = values[window if window.any() else -1].ravel()
+        density, edges = np.histogram(values, bins=int(figure.get("bins", 30)), density=True)
+        lines.append({"x": edges.tolist(), "y": density.tolist(), "label": "simulated",
+                      "style": "bars"})
+        if figure.get("theory"):
+            q = np.linspace(edges[0], edges[-1], 300)
+            known = result.params | {k: v.value for k, v in result.quantities.items()} | {"q": q}
+            fn, used = compile_expr(figure["theory"], set(known))
+            line(q, np.broadcast_to(fn(*[known[u] for u in used]), q.shape), "theory")
+        x_label = figure.get("x_label") or figure["histogram"]
+        y_label_ = "share of bodies (density)"
+    elif "against" in figure:
+        upto = _upto(result, figure.get("t_max"))
+        across = result.series[figure["against"]]
+        for key in figure["series"]:
+            line(across.values[:upto], result.series[key].values[:upto],
+                 result.series[key].label.replace("$", ""))
+        x_label = y_label(result, [figure["against"]])
+        y_label_ = y_label(result, figure["series"])
+    else:
+        info = result.spec.describe()["fields"][figure["field"]]
+        for when in figure["times"]:
+            k = int(np.argmin(np.abs(result.t - when)))
+            line(result.space.grid.axes["x"], result.space.values[figure["field"]][k],
+                 f"t = {result.t[k]:.3g}")
+        x_label, y_label_ = "x", named(info["label"], info["unit"])
+    return {"lines": lines, "x_label": x_label, "y_label": y_label_, "notes": notes}
+
+
+def chart(result: Result, data: dict, out: Path, *, title: str | None = None,
+          notes: Sequence[str] = ()) -> Path:
+    """Draw what :func:`chart_data` returned."""
+    _gate(result, False)
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with plt.rc_context(STYLE):
+        fig, ax = plt.subplots(figsize=(9, 4.5), layout="constrained")
+        for item, color in zip(data["lines"], COLORS):
+            if item["style"] == "bars":
+                ax.stairs(item["y"], item["x"], fill=True, color=color, alpha=0.35,
+                          label=item["label"])
+            else:
+                ax.plot(item["x"], item["y"], "o" if item["style"] == "points" else "-",
+                        color=color, lw=1.8, ms=5, label=item["label"])
+        ax.set(title=title or "", xlabel=data["x_label"], ylabel=data["y_label"])
+        if len(data["lines"]) > 1:
+            ax.legend(loc="best")
+        if notes or data["notes"]:
+            fig.supxlabel("   ".join([*notes, *data["notes"]]), fontsize=10)
+        fig.savefig(out)
+        plt.close(fig)
+    _write_stamp(out, result.stamp() | {"kind": "chart", "chart": data})
+    return out
+
+
 def compare(results: Sequence[tuple[str, Result]], figure: dict, out: Path, *,
             title: str | None = None) -> Path:
     """One quantity for several runs of the same system: ``(name, result)`` pairs.
@@ -189,10 +299,10 @@ def compare(results: Sequence[tuple[str, Result]], figure: dict, out: Path, *,
     return out
 
 
-def profiles(result: Result, name: str, times: Sequence[float], out: Path, *,
-             title: str | None = None, notes: Sequence[str] = (), force: bool = False) -> Path:
-    """A solved field at several times: one line each in 1D, one map each in 2D."""
-    _gate(result, force)
+def field_maps(result: Result, name: str, times: Sequence[float], out: Path, *,
+               title: str | None = None, notes: Sequence[str] = ()) -> Path:
+    """A solved 2D field at several times, one map each."""
+    _gate(result, False)
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     values, axes = result.space.values[name], result.space.grid.axes
@@ -200,32 +310,23 @@ def profiles(result: Result, name: str, times: Sequence[float], out: Path, *,
     label = info["label"] + (f" ({info['unit']})" if info["unit"] else "")
     picks = [int(np.argmin(np.abs(result.t - when))) for when in times]
     with plt.rc_context(STYLE):
-        if "y" in axes:
-            fig, panels = plt.subplots(1, len(picks), figsize=(1.5 + 3.4 * len(picks), 4.0),
-                                       squeeze=False, layout="constrained")
-            top = float(np.max(np.abs(values[picks]))) or 1.0
-            signed = bool(np.min(values[picks]) < 0)
-            for ax, k in zip(panels[0], picks):
-                image = ax.imshow(values[k], origin="lower", cmap="RdBu_r" if signed else "inferno",
-                                  vmin=-top if signed else 0, vmax=top,
-                                  extent=[*axes["x"][[0, -1]], *axes["y"][[0, -1]]])
-                ax.set(title=f"t = {result.t[k]:.3g}", xlabel="x", ylabel="y")
-                ax.grid(False)
-            fig.colorbar(image, ax=panels[0], label=label, shrink=0.8)
-            fig.suptitle(title or result.spec.title)
-        else:
-            fig, ax = plt.subplots(figsize=(9, 4.5), layout="constrained")
-            shades = plt.get_cmap("viridis")(np.linspace(0.0, 0.85, len(picks)))
-            for k, shade in zip(picks, shades):
-                ax.plot(axes["x"], values[k], color=shade, lw=1.8, label=f"t = {result.t[k]:.3g}")
-            ax.set(title=title or result.spec.title, xlabel="x", ylabel=label)
-            ax.legend(loc="upper right")
+        fig, panels = plt.subplots(1, len(picks), figsize=(1.5 + 3.4 * len(picks), 4.0),
+                                   squeeze=False, layout="constrained")
+        top = float(np.max(np.abs(values[picks]))) or 1.0
+        signed = bool(np.min(values[picks]) < 0)
+        for ax, k in zip(panels[0], picks):
+            image = ax.imshow(values[k], origin="lower", cmap="RdBu_r" if signed else "inferno",
+                              vmin=-top if signed else 0, vmax=top,
+                              extent=[*axes["x"][[0, -1]], *axes["y"][[0, -1]]])
+            ax.set(title=f"t = {result.t[k]:.3g}", xlabel="x", ylabel="y")
+            ax.grid(False)
+        fig.colorbar(image, ax=panels[0], label=label, shrink=0.8)
+        fig.suptitle(title or result.spec.title)
         if notes:
             fig.supxlabel("   ".join(notes), fontsize=10)
-        _watermark(fig, result)
         fig.savefig(out)
         plt.close(fig)
-    _write_stamp(out, result.stamp() | {"kind": "profiles", "field": name,
+    _write_stamp(out, result.stamp() | {"kind": "field maps", "field": name,
                                         "times": [float(result.t[k]) for k in picks]})
     return out
 

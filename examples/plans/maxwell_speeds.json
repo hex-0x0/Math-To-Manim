@@ -1,0 +1,329 @@
+{
+ "title": "Why gas molecules have different speeds",
+ "claim": "Random collisions keep reshuffling a shared energy budget, so speeds spread into a predictable distribution.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Colliding discs that all start at the same speed",
+  "params": {
+   "v0": {
+    "value": 1.5,
+    "unit": "",
+    "description": "starting speed of every molecule"
+   },
+   "L": {
+    "value": 10,
+    "unit": "",
+    "description": "box side length"
+   },
+   "D": {
+    "value": 0.45,
+    "unit": "",
+    "description": "molecule diameter"
+   },
+   "k": {
+    "value": 400,
+    "unit": "",
+    "description": "stiffness of molecular repulsion"
+   }
+  },
+  "state": {},
+  "equations": {},
+  "swarm": {
+   "count": 100,
+   "seed": 3,
+   "state": {
+    "x": "0.5 + i - 10*floor(i/10)",
+    "y": "0.5 + floor(i/10)",
+    "vx": "v0*cos(2*pi*u1)",
+    "vy": "v0*sin(2*pi*u1)"
+   },
+   "equations": {
+    "x": "vx",
+    "y": "vy",
+    "vx": "fx - k*Max(x-L,0) + k*Max(-x,0)",
+    "vy": "fy - k*Max(y-L,0) + k*Max(-y,0)"
+   },
+   "pair": {
+    "fx": "-k*Max(D-sqrt(d_x**2+d_y**2+1e-9),0)*d_x/sqrt(d_x**2+d_y**2+1e-9)",
+    "fy": "-k*Max(D-sqrt(d_x**2+d_y**2+1e-9),0)*d_y/sqrt(d_x**2+d_y**2+1e-9)",
+    "pe": "k*Max(D-sqrt(d_x**2+d_y**2+1e-9),0)**2/4"
+   }
+  },
+  "derived": {
+   "E": {
+    "expr": "(vx**2+vy**2)/2 + pe + k*(Max(x-L,0)**2+Max(-x,0)**2+Max(y-L,0)**2+Max(-y,0)**2)/2",
+    "over": "sum",
+    "label": "total energy",
+    "unit": ""
+   },
+   "v2": {
+    "expr": "vx**2+vy**2",
+    "over": "mean",
+    "label": "mean square speed",
+    "unit": ""
+   },
+   "meanspeed": {
+    "expr": "sqrt(vx**2+vy**2)",
+    "over": "mean",
+    "label": "average speed",
+    "unit": ""
+   },
+   "spread": {
+    "expr": "sqrt(vx**2+vy**2)",
+    "over": "std",
+    "label": "spread of speeds",
+    "unit": ""
+   },
+   "fastest": {
+    "expr": "sqrt(vx**2+vy**2)",
+    "over": "max",
+    "label": "fastest speed",
+    "unit": ""
+   }
+  },
+  "quantities": {
+   "s2": {
+    "expr": "v2",
+    "reduce": "mean",
+    "from": 4,
+    "unit": "",
+    "description": "average squared speed after mixing"
+   },
+   "vmean_sim": {
+    "expr": "meanspeed",
+    "reduce": "mean",
+    "from": 4,
+    "unit": "",
+    "description": "measured average speed after mixing"
+   },
+   "spread_sim": {
+    "expr": "spread",
+    "reduce": "mean",
+    "from": 4,
+    "unit": "",
+    "description": "measured spread (standard deviation) of speeds after mixing"
+   },
+   "fast_sim": {
+    "expr": "fastest",
+    "reduce": "mean",
+    "from": 4,
+    "unit": "",
+    "description": "typical fastest speed among the molecules after mixing"
+   },
+   "vmean_theory": {
+    "expr": "sqrt(pi*s2)/2",
+    "unit": "",
+    "description": "average speed from the 2D Maxwell distribution"
+   },
+   "spread_theory": {
+    "expr": "sqrt(s2*(1-pi/4))",
+    "unit": "",
+    "description": "speed spread from the 2D Maxwell distribution"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "total energy is conserved",
+     "expr": "E",
+     "rtol": 0.01
+    }
+   ],
+   "expect": [
+    {
+     "name": "average speed matches Maxwell",
+     "value": "vmean_sim",
+     "equals": "vmean_theory",
+     "rtol": 0.06
+    },
+    {
+     "name": "speed spread matches Maxwell",
+     "value": "spread_sim",
+     "equals": "spread_theory",
+     "rtol": 0.1
+    }
+   ],
+   "converge_until": 1
+  },
+  "t_end": 12,
+  "time_unit": ""
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "rod",
+    "from": [
+     -0.22,
+     -0.22
+    ],
+    "to": [
+     10.22,
+     -0.22
+    ]
+   },
+   {
+    "type": "rod",
+    "from": [
+     10.22,
+     -0.22
+    ],
+    "to": [
+     10.22,
+     10.22
+    ]
+   },
+   {
+    "type": "rod",
+    "from": [
+     10.22,
+     10.22
+    ],
+    "to": [
+     -0.22,
+     10.22
+    ]
+   },
+   {
+    "type": "rod",
+    "from": [
+     -0.22,
+     10.22
+    ],
+    "to": [
+     -0.22,
+     -0.22
+    ]
+   },
+   {
+    "type": "swarm",
+    "at": [
+     "x",
+     "y"
+    ],
+    "size": "m"
+   },
+   {
+    "type": "particle",
+    "body": 0,
+    "at": [
+     "x",
+     "y"
+    ],
+    "color": "red",
+    "size": "m",
+    "trail": 3
+   },
+   {
+    "type": "particle",
+    "body": 55,
+    "at": [
+     "x",
+     "y"
+    ],
+    "color": "orange",
+    "size": "m",
+    "trail": 3
+   },
+   {
+    "type": "text",
+    "at": [
+     0,
+     11
+    ],
+    "text": "spread of speeds {spread:.2f}, fastest {fastest:.2f}"
+   }
+  ],
+  "view": [
+   -0.6,
+   10.6,
+   -0.6,
+   11.6
+  ]
+ },
+ "answer": {
+  "text": "Molecules constantly collide, and each collision shares out energy between the two partners. Depending on the angle of the hit, one usually leaves faster and the other slower. Even if every molecule starts at speed {v0:.1f}, repeated random collisions soon produce slow ones and fast ones. The total energy stays fixed, but its division keeps changing. The overall pattern settles into the Maxwell\u2013Boltzmann distribution, because that is by far the most common way to share the energy. In our flat, two-dimensional gas, the speed spread grows from zero to about {spread_sim:.2f}. Real three-dimensional gases follow the same idea with a slightly different curve shape.",
+  "equation": "f_{2D}(v)=\\frac{mv}{k_BT}\\,e^{-mv^2/2k_BT}",
+  "numbers": [
+   "spread_sim",
+   "spread_theory",
+   "vmean_sim",
+   "vmean_theory",
+   "fast_sim"
+  ]
+ },
+ "figure": {
+  "histogram": "sqrt(vx**2+vy**2)",
+  "from": 4,
+  "bins": 24,
+  "theory": "2*q*exp(-q**2/s2)/s2",
+  "x_label": "speed",
+  "notes": [
+   "all started at speed {v0:.1f}"
+  ]
+ },
+ "gif": {
+  "t_max": 9,
+  "speed": 1
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 12,
+   "speed": 1,
+   "caption": "Equal starting speeds, then collisions make some fast, some slow."
+  },
+  {
+   "kind": "chart",
+   "caption": "After mixing, the speeds follow the Maxwell curve."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "Same start speed. Why different speeds later?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 12,
+   "speed": 1,
+   "caption": "Every molecule starts equally fast. Watch the red one."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "v_1^2+v_2^2",
+    "=",
+    "v_1'^2+v_2'^2"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "A collision keeps total energy but can split it unequally."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "fastest",
+    "meanspeed",
+    "spread"
+   ],
+   "t_max": 12,
+   "caption": "The spread starts at zero, grows, then levels off.",
+   "duration": 8
+  },
+  {
+   "kind": "chart",
+   "caption": "Bars: simulated speeds. Curve: Maxwell's prediction."
+  },
+  {
+   "kind": "value",
+   "text": "Typical fastest molecule: speed {fast_sim:.1f}",
+   "caption": "All began at the same, much lower speed."
+  },
+  {
+   "kind": "headline",
+   "text": "Random collisions spread speeds in a predictable way."
+  }
+ ]
+}

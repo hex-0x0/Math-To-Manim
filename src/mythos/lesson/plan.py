@@ -31,13 +31,14 @@ MAX_SECONDS = 90.0
 MAX_VIDEO_BEATS = 2
 MAX_VIDEO_SECONDS = 25.0
 MAX_ANSWER_WORDS = 140
-KINDS = ("headline", "equation", "value", "plot", "rig", "sim")
+KINDS = ("headline", "equation", "value", "plot", "rig", "sim", "chart", "compare")
+MAX_SWEEP = 40
 #: A decimal number typed into prose, e.g. "2.016" (placeholders are allowed).
 _TYPED_DECIMAL = re.compile(r"(?<![{\w.])\d+\.\d+")
 _PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 
 BEAT_SECONDS = {"headline": 3.0, "equation": 5.0, "value": 4.0, "plot": 9.0, "rig": 10.0,
-                "sim": 10.0}
+                "sim": 10.0, "chart": 7.0, "compare": 10.0}
 
 PLANNER_CHARTER = f"""You plan the answer to one physics question at five levels. The learner reads level 1
 first and may then ask for the next level. The point is to SEE THE PHYSICS HAPPEN: from the gif up, the
@@ -88,6 +89,20 @@ B. "sim": when no model fits but something moves, write a simulation spec. Pytho
      jump, so an equal-mass collision swaps: {{"v1": "v2", "v2": "v1"}}. For bodies that touch, "when" is
      the gap between their surfaces. A ball losing energy bounces ever faster: end the run before the
      bounces pile up. Count events with a state variable whose equation is 0 and "set": {{"n": "n + 1"}}.
+   - MANY BODIES or RANDOM MOTION (a gas, diffusion, Brownian motion, a star cluster, a chain of
+     springs): add "swarm" (not with fields or events; "state" may be {{}}):
+       "swarm": {{"count": 300, "seed": 1,
+         "state": {{"x": "g1", "vx": "sqrt(T)*g2"}},     per body; initial values may use i (0..N-1), N,
+                                                       u1..u4 (uniform 0-1) and g1..g4 (standard normal)
+         "equations": {{"x": "vx", "vx": "fx"}},         may use the body's state, pair sums, params, state, t
+         "pair": {{"fx": "G*d_x/(d_x**2+0.01)**1.5"}},   summed over the other bodies; d_x = x of the other
+                                                       minus x of this one; keep it finite at zero distance
+         "noise": {{"x": "sqrt(2*D)"}}}}                  random kicks per sqrt(time), for diffusion
+     count at most 1000, or 200 with pair (use about 100). Walls: steep forces, "-k*Max(x-L,0)+k*Max(-x,0)".
+     "derived" turns a swarm into series: {{"expr": "x**2", "over": "mean"}} (mean, sum, max, min, std).
+     Energy of pairs: a pair term with half the pair energy, then "over": "sum". A swarm's averages
+     scatter by about 1/sqrt(count), so average over time ("from") and use expect rtol 0.05 to 0.1.
+     Colliding bodies are chaotic: set converge_until to a time before most have collided.
    - For chaotic systems add "converge_until": <time> to checks: solver accuracy is compared only up
      to then, before nearby trajectories separate.
    - reduce is one of max, min, final, initial, mean, growth (exponential rate of |expr| over the second
@@ -118,6 +133,10 @@ C. Neither ("model": null, "sim": null) only for questions with nothing that mov
    {{"type":"heatmap","value":"u","map":"diverging|sequential"}}   a 2D field as colour, filling the grid
      (diverging for signed waves, sequential for amounts such as temperature or |psi|^2); over a 1D grid
      add "y": [lo, hi] to draw it as a coloured bar (a hot rod). List it first, so other items lie on top.
+   {{"type":"swarm","at":["x","y"],"size":"s","bodies":[0,150]}}   every body of a swarm as a dot (bodies
+     optional: a range, to colour groups differently)
+   Any item may have "body": 0 to follow one body of the swarm: its expressions may then use that body's
+     state, e.g. a red particle with a trail inside a gas.
    3D: when the motion is truly three-dimensional (a helix, a precessing top, a tilted orbit), give every
      position and vector as [x, y, z] and curves a "z" (z is up). Python projects it. Add
      {{"type":"floor","size":<half-width>,"z":<height>}} for depth, and optionally "camera":
@@ -142,6 +161,14 @@ LEVELS
    With a model or sim: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T = {{T_sim:.3f}} s"],
                           "log": false}}
    With fields, instead of series: {{"field": "u", "times": [0, 1, 2], "notes": []}}  (snapshots, up to 5)
+   Other charts with a model or sim, when the answer is not a curve over time:
+     {{"sweep": "<parameter>", "range": [lo, hi], "points": 25, "quantity": "<measured quantity>",
+       "theory": "<theory quantity>"}}   the simulation repeated for many values: resonance curves,
+       thresholds, scaling laws. Often the best figure for "how does X depend on Y". Not for a swarm or 2D.
+     {{"series": ["v"], "against": "x", "t_max": 20}}   one series against another: phase portraits, orbits
+     {{"histogram": "sqrt(vx**2+vy**2)", "from": 10, "bins": 30, "theory": "q*exp(-q**2/2)",
+       "x_label": "speed"}}   how a swarm is spread, pooled over times from..to (default the end). The
+       theory is a normalised density of q, using params and quantities.
    With neither: {{"expression": "SymPy syntax", "var": "x", "range": [lo, hi], "params": {{}},
                    "title": "what the plot shows, <= 8 words", "x_label": "...", "y_label": "..."}}
    Keep expressions simple: no re()/im() wrappers, use real-valued forms.
@@ -155,6 +182,11 @@ LEVELS
 BEAT KINDS (for "video" and "beats")
 - sim: {{"kind":"sim","t_max":<seconds of simulated time>,"speed":<playback speed>,"caption":"..."}}
   (the scene playing; only with a model or sim)
+- compare: {{"kind":"compare","param":"zeta","values":[0.05,0.3],"t_max":...,"speed":...,"caption":"..."}}
+  (the scene side by side for 2 or 3 values of one parameter; Python solves and checks each, so pick
+  values for which every check still holds. Great for "what does X change?")
+- chart: {{"kind":"chart","caption":"..."}}  (the figure drawn on screen, when it is a sweep, histogram,
+  against or 1D field figure; plot beats are for series over time)
 - headline: {{"kind":"headline","text":"a complete short sentence or question, <= 9 words"}}
 - equation: {{"kind":"equation","latex":["part","part",...],"highlight":[indices],"caption":"..."}}
   latex is a list of MathTex parts so single terms can be highlighted. Symbols only, no measured values.
@@ -233,8 +265,9 @@ def with_params(plan: dict, values: dict[str, float]) -> dict:
 # --------------------------------------------------------------------- #
 
 class _Context:
-    def __init__(self, meta: dict | None):
+    def __init__(self, meta: dict | None, figure: Any = None):
         meta = meta or {}
+        self.figure = figure
         self.meta = meta
         self.series = set(meta.get("series", {}))
         self.quantities = set(meta.get("quantities", {}))
@@ -297,6 +330,20 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
         if kind == "sim":
             if not ctx.meta.get("has_scene"):
                 ctx.errors.append(f"{at}: a sim beat needs a model or sim with a scene")
+        if kind == "compare":
+            values = beat.get("values")
+            if not ctx.meta.get("has_scene"):
+                ctx.errors.append(f"{at}: a compare beat needs a model or sim with a scene")
+            if beat.get("param") not in ctx.meta.get("params", {}):
+                ctx.errors.append(f"{at}: param {beat.get('param')!r} is not a parameter")
+            if not (isinstance(values, list) and 2 <= len(values) <= 3
+                    and all(isinstance(v, (int, float)) for v in values)
+                    and len(set(values)) == len(values)):
+                ctx.errors.append(f"{at}: values must list 2 or 3 different numbers")
+        if kind == "chart" and not is_chart(ctx.figure, ctx.meta):
+            ctx.errors.append(f"{at}: a chart beat shows the figure, which must be a sweep, "
+                              "histogram, against or 1D field figure")
+        if kind in ("sim", "compare"):
             if "duration" not in beat:
                 seconds += float(beat.get("t_max", 10.0)) / float(beat.get("speed", 1.0) or 1.0) \
                     - BEAT_SECONDS["sim"]
@@ -316,6 +363,54 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
     if seconds > max_seconds:
         ctx.errors.append(f"{where}: about {seconds:.0f} s of beats; the limit is "
                           f"{max_seconds:.0f} s")
+
+
+def is_chart(figure: Any, meta: dict) -> bool:
+    """Is the figure one that a chart beat can draw (its x axis is not time)?"""
+    return isinstance(figure, dict) and (
+        any(key in figure for key in ("sweep", "histogram", "against"))
+        or ("field" in figure and len(meta.get("axes", ())) == 1))
+
+
+def _pair(value: Any) -> bool:
+    return (isinstance(value, list) and len(value) == 2
+            and all(isinstance(v, (int, float)) for v in value) and value[0] < value[1])
+
+
+def _sweep(ctx: _Context, figure: dict) -> None:
+    if figure["sweep"] not in ctx.meta.get("params", {}):
+        ctx.errors.append(f"figure: sweep must name a parameter, not {figure['sweep']!r}")
+    for key in ("quantity", "theory"):
+        if (key == "quantity" or figure.get(key)) and figure.get(key) not in ctx.quantities:
+            ctx.errors.append(f"figure: {key} {figure.get(key)!r} is not a quantity")
+    if not _pair(figure.get("range")):
+        ctx.errors.append("figure: range must be [lo, hi], values of the swept parameter")
+    points = figure.get("points", 25)
+    if not isinstance(points, int) or not 5 <= points <= MAX_SWEEP:
+        ctx.errors.append(f"figure: points must be a whole number from 5 to {MAX_SWEEP}")
+    if len(ctx.meta.get("axes", ())) == 2 or ctx.meta.get("swarm"):
+        ctx.errors.append("figure: a sweep repeats the simulation many times, too slow for a "
+                          "swarm or a field in two dimensions")
+
+
+def _histogram(ctx: _Context, figure: dict) -> None:
+    from phy.sim import SpecError, parse
+
+    if not ctx.meta.get("swarm"):
+        ctx.errors.append("figure: a histogram needs sim.swarm")
+    names = {"t", *ctx.meta.get("params", {})}
+    for key, known in (("histogram", names | set(ctx.meta.get("swarm", ()))),
+                       ("theory", ctx.names | {"q"})):
+        if key == "histogram" or figure.get(key):
+            try:
+                parse(figure[key], known)
+            except SpecError as exc:
+                ctx.errors.append(f"figure.{key}: {exc}")
+    for key in ("from", "to", "bins"):
+        if key in figure and not isinstance(figure[key], (int, float)):
+            ctx.errors.append(f"figure: {key} must be a number")
+    if not isinstance(figure.get("x_label"), str):
+        ctx.errors.append("figure: x_label is required for a histogram")
 
 
 def _profiles(ctx: _Context, figure: dict) -> None:
@@ -373,7 +468,7 @@ def physics_meta(plan: dict, model_meta: dict | None) -> tuple[dict | None, list
     if scene is not None:
         names = set(meta.get("series", {})) | set(meta.get("params", {}))
         errors += check_scene(scene, names, fields=meta.get("fields", ()),
-                              axes=meta.get("axes", ()))
+                              axes=meta.get("axes", ()), swarm=meta.get("swarm", ()))
         meta["has_scene"] = True
     elif sim:
         errors.append("scene is required with a sim: it is what the learner watches")
@@ -390,7 +485,7 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
     meta, errors = physics_meta(plan, model_meta)
     if meta is None and errors:
         return errors
-    ctx = _Context(meta)
+    ctx = _Context(meta, plan.get("figure"))
     ctx.errors += errors
     has_physics = meta is not None
     if plan.get("model"):
@@ -418,7 +513,13 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
         elif has_physics:
             if "field" in figure:
                 _profiles(ctx, figure)
+            elif "sweep" in figure:
+                _sweep(ctx, figure)
+            elif "histogram" in figure:
+                _histogram(ctx, figure)
             else:
+                if "against" in figure:
+                    ctx.series_list("figure.against", [figure["against"]])
                 ctx.series_list("figure", figure.get("series"))
             if not isinstance(figure.get("log", False), bool):
                 ctx.errors.append("figure: log must be true or false")

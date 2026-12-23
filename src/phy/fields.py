@@ -131,6 +131,13 @@ class Space:
     grid: Grid
     values: dict[str, np.ndarray] = field(default_factory=dict)
 
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self.grid.shape
+
+    def over(self, kind: str, values: np.ndarray) -> np.ndarray:
+        return self.grid.over(kind, values)
+
     def env(self, scalars: dict[str, Any], used: str) -> dict[str, Any]:
         """Names for an expression over the grid: time series are reshaped to broadcast."""
         tail = (1,) * len(self.grid.shape)

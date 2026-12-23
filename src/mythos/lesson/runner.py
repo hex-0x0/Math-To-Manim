@@ -49,6 +49,7 @@ OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
            "video": "video.mp4", "explainer": "explainer.mp4"}
 SCENES = {"video": "Video", "explainer": "Explainer"}  # classes in SCENE_SOURCE
 MAX_COMPARED = 4  # systems side by side
+CHART_FILE = "chart.json"  # the figure's curves, for the chart beat
 SCENE_FILE = "lesson_scene.py"
 SCENE_SOURCE = '''from pathlib import Path
 from manim import Scene
@@ -407,8 +408,13 @@ class AskRunner:
                                  lo=lo, hi=hi, params=spec.get("params") or {},
                                  title=spec.get("title") or title,
                                  x_label=spec.get("x_label"), y_label=spec.get("y_label"))
+            elif plan_mod.is_chart(spec, lesson["model_meta"]):
+                data = phy_render.chart_data(result, spec, solve=lambda value: self._quantities(
+                    lesson, spec["sweep"], value))
+                (run_dir / CHART_FILE).write_text(json.dumps(data), encoding="utf-8")
+                phy_render.chart(result, data, out, title=title, notes=spec.get("notes") or ())
             elif spec.get("field"):
-                phy_render.profiles(result, spec["field"], spec["times"], out, title=title,
+                phy_render.field_maps(result, spec["field"], spec["times"], out, title=title,
                                     notes=spec.get("notes") or ())
             else:
                 phy_render.plot(result, spec["series"], out, title=title,
@@ -426,6 +432,7 @@ class AskRunner:
                               verified=result.verified, stamp=result.stamp())
             return
 
+        self._prepare_beats(run_dir, lesson, LEVEL_KEYS[level])
         scene_name = SCENES[level]
         (run_dir / SCENE_FILE).write_text(SCENE_SOURCE, encoding="utf-8")
         outcome = render_scene_file(run_dir, scene_file=run_dir / SCENE_FILE,
@@ -441,6 +448,51 @@ class AskRunner:
         if not videos:
             raise RuntimeError(f"{level}: Manim finished but wrote no {scene_name}.mp4")
         shutil.copy2(videos[-1], out)
+
+    @staticmethod
+    def _quantities(plan: dict, name: str, value: float) -> dict | None:
+        """The plan's quantities with one parameter changed, or None if the checks fail."""
+        variant = plan_mod.with_params(plan, {name: value})
+        try:
+            if variant.get("model"):
+                from phy.models import get
+
+                result = get(variant["model"])(**variant["params"]).run()
+            else:
+                from phy.sim import run
+
+                result = run(variant["sim"], expect=False)
+        except (ArithmeticError, TypeError, ValueError):
+            return None
+        return result.quantities if result.verified else None
+
+    def _prepare_beats(self, run_dir: Path, lesson: dict, key: str) -> None:
+        """Solve what the beats compare: Manim only draws, so its arrays must be on disk."""
+        from phy.scene import bounds
+
+        _, metas = model_catalog()
+        for i, beat in enumerate(lesson[key]):
+            if beat["kind"] != "compare":
+                continue
+            systems, arrays = [], {}
+            for k, value in enumerate(beat["values"]):
+                label = f"{beat['param']} = {value:g}"
+                try:
+                    result, _, (look, drawn) = self._solve(
+                        plan_mod.with_params(lesson, {beat["param"]: value}), metas)
+                except PhysicsCheckFailed as exc:
+                    raise PhysicsCheckFailed(f"compare beat, with {label}: {exc}",
+                                             exc.problems) from None
+                # Manim does not crop, so whatever leaves the view would run into the next system.
+                view, full = look["view"], bounds(look["items"], drawn)
+                look["view"] = [min(view[0], full[0]), max(view[1], full[1]),
+                                min(view[2], full[2]), max(view[3], full[3])]
+                systems.append({"label": label, "scene": look})
+                arrays |= {f"{k}.scene.{name}": v for name, v in drawn.items()}
+                arrays[f"{k}.t"] = result.t
+            stem = run_dir / f"compare-beat-{key}-{i}"
+            stem.with_suffix(".json").write_text(json.dumps(systems), encoding="utf-8")
+            np.savez_compressed(stem.with_suffix(".npz"), **arrays)
 
     # ------------------------------------------------------------------ #
 

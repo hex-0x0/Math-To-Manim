@@ -1,0 +1,350 @@
+{
+ "title": "Why well-timed pushes make a swing go high",
+ "claim": "Pushes timed to the swing's own rhythm keep adding energy, so small shoves pile up.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Swing with one gentle push per cycle",
+  "params": {
+   "L": {
+    "value": 2.5,
+    "unit": "m",
+    "description": "rope length"
+   },
+   "g": {
+    "value": 9.81,
+    "unit": "m/s^2",
+    "description": "gravity"
+   },
+   "gamma": {
+    "value": 0.05,
+    "unit": "1/s",
+    "description": "friction and air drag rate"
+   },
+   "A": {
+    "value": 0.35,
+    "unit": "rad/s^2",
+    "description": "peak angular acceleration from a push"
+   },
+   "r": {
+    "value": 1.0,
+    "unit": "",
+    "description": "push rhythm divided by the swing's natural rhythm"
+   },
+   "theta0": {
+    "value": 0.05,
+    "unit": "rad",
+    "description": "starting pull-back angle"
+   }
+  },
+  "state": {
+   "theta": {
+    "initial": "-theta0",
+    "label": "swing angle",
+    "unit": "rad"
+   },
+   "v": {
+    "initial": 0,
+    "label": "angular speed",
+    "unit": "rad/s"
+   },
+   "W": {
+    "initial": 0,
+    "label": "energy put in by pushes",
+    "unit": "J/kg"
+   },
+   "D": {
+    "initial": 0,
+    "label": "energy lost to drag",
+    "unit": "J/kg"
+   }
+  },
+  "equations": {
+   "theta": "v",
+   "v": "-g/L*sin(theta) - 2*gamma*v + A*Max(sin(r*sqrt(g/L)*t),0)**8",
+   "W": "L**2*A*Max(sin(r*sqrt(g/L)*t),0)**8*v",
+   "D": "2*gamma*L**2*v**2"
+  },
+  "derived": {
+   "E": {
+    "expr": "L**2*v**2/2 + g*L*(1-cos(theta))",
+    "label": "energy in the swing",
+    "unit": "J/kg"
+   },
+   "push": {
+    "expr": "A*Max(sin(r*sqrt(g/L)*t),0)**8",
+    "label": "push",
+    "unit": "rad/s^2"
+   },
+   "balance": {
+    "expr": "L**2*v**2/2 + g*L*(1-cos(theta)) - W + D",
+    "label": "energy bookkeeping",
+    "unit": "J/kg"
+   }
+  },
+  "quantities": {
+   "T0": {
+    "expr": "2*pi*sqrt(L/g)",
+    "unit": "s",
+    "description": "natural small-angle period of the swing"
+   },
+   "T_push": {
+    "expr": "T0/r",
+    "unit": "s",
+    "description": "time between pushes"
+   },
+   "theta0_deg": {
+    "expr": "theta0*180/pi",
+    "unit": "deg",
+    "description": "starting angle in degrees"
+   },
+   "amp": {
+    "expr": "theta",
+    "reduce": "max",
+    "from": 80,
+    "unit": "rad",
+    "description": "largest forward angle late in the run"
+   },
+   "amp_deg": {
+    "expr": "amp*180/pi",
+    "unit": "deg",
+    "description": "largest forward angle late in the run, in degrees"
+   },
+   "E_end": {
+    "expr": "E",
+    "reduce": "final",
+    "unit": "J/kg",
+    "description": "energy in the swing at the end"
+   },
+   "W_end": {
+    "expr": "W",
+    "reduce": "final",
+    "unit": "J/kg",
+    "description": "total energy put in by pushes"
+   },
+   "D_end": {
+    "expr": "D",
+    "reduce": "final",
+    "unit": "J/kg",
+    "description": "total energy lost to drag"
+   },
+   "E_start": {
+    "expr": "g*L*(1-cos(theta0))",
+    "unit": "J/kg",
+    "description": "starting energy"
+   },
+   "gain": {
+    "expr": "E_end - E_start",
+    "unit": "J/kg",
+    "description": "energy gained by the swing"
+   },
+   "net_in": {
+    "expr": "W_end - D_end",
+    "unit": "J/kg",
+    "description": "push energy minus drag loss"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "energy minus push work plus drag loss stays fixed",
+     "expr": "balance",
+     "rtol": 0.01
+    }
+   ],
+   "expect": [
+    {
+     "name": "energy gained equals push work minus drag loss",
+     "value": "gain",
+     "equals": "net_in",
+     "rtol": 0.02,
+     "atol": 0.002
+    }
+   ]
+  },
+  "t_end": 100,
+  "time_unit": "s"
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "rod",
+    "from": [
+     -1.4,
+     3
+    ],
+    "to": [
+     1.4,
+     3
+    ]
+   },
+   {
+    "type": "anchor",
+    "at": [
+     0,
+     3
+    ]
+   },
+   {
+    "type": "circle",
+    "center": [
+     0,
+     3
+    ],
+    "radius": 2.5,
+    "dashed": true
+   },
+   {
+    "type": "rod",
+    "from": [
+     0,
+     3
+    ],
+    "to": [
+     "L*sin(theta)",
+     "3-L*cos(theta)"
+    ]
+   },
+   {
+    "type": "particle",
+    "at": [
+     "L*sin(theta)",
+     "3-L*cos(theta)"
+    ],
+    "color": "blue",
+    "size": "l",
+    "label": "swing",
+    "trail": 0.8
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "L*sin(theta)",
+     "3-L*cos(theta)"
+    ],
+    "vector": [
+     "push*cos(theta)",
+     "push*sin(theta)"
+    ],
+    "scale": 3,
+    "color": "red"
+   },
+   {
+    "type": "text",
+    "at": [
+     -1.7,
+     3.3
+    ],
+    "text": "push rhythm / swing rhythm = {r:.2f}"
+   }
+  ],
+  "view": [
+   -1.8,
+   1.8,
+   0,
+   3.5
+  ]
+ },
+ "answer": {
+  "text": "A swing has its own natural rhythm: one full back-and-forth takes about {T0:.1f} s here. If you push once per cycle, while it is moving away from you, every push adds energy. The swing keeps most of it, so the gains stack up and a {theta0_deg:.0f}\u00b0 wobble grows to about {amp_deg:.0f}\u00b0. With the wrong rhythm, some pushes meet the swing coming toward you and take energy back out. The growth stops when drag removes as much energy per cycle as your pushes add. This matching of rhythms is called resonance.",
+  "equation": "\\frac{dE}{dt} = P_{\\text{push}} - P_{\\text{drag}}",
+  "numbers": [
+   "amp_deg",
+   "T0",
+   "theta0_deg"
+  ]
+ },
+ "figure": {
+  "sweep": "r",
+  "range": [
+   0.7,
+   1.3
+  ],
+  "points": 31,
+  "quantity": "amp"
+ },
+ "gif": {
+  "t_max": 40,
+  "speed": 4
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 48,
+   "speed": 3,
+   "caption": "Small, well-timed pushes build a big swing."
+  },
+  {
+   "kind": "compare",
+   "param": "r",
+   "values": [
+    1.0,
+    0.75
+   ],
+   "t_max": 32,
+   "speed": 4,
+   "caption": "Matched rhythm (left) beats mismatched rhythm (right)."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "How can gentle pushes make big swings?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 42,
+   "speed": 3,
+   "caption": "One gentle push each cycle, along the motion."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\frac{dE}{dt}",
+    "=",
+    "F_{\\text{push}}\\,v",
+    "-",
+    "P_{\\text{drag}}"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "Pushing along the motion (speed v) adds energy."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "W",
+    "D",
+    "E"
+   ],
+   "t_max": 100,
+   "caption": "Pushes add energy, drag removes it, the swing keeps the rest.",
+   "duration": 9
+  },
+  {
+   "kind": "compare",
+   "param": "r",
+   "values": [
+    1.0,
+    0.75
+   ],
+   "t_max": 36,
+   "speed": 4,
+   "caption": "Wrong rhythm: some pushes fight the swing."
+  },
+  {
+   "kind": "chart",
+   "caption": "Height peaks when push rhythm nearly matches swing rhythm."
+  },
+  {
+   "kind": "value",
+   "text": "From {theta0_deg:.0f}\u00b0 to about {amp_deg:.0f}\u00b0",
+   "caption": "Many small pushes, stored and added up."
+  },
+  {
+   "kind": "headline",
+   "text": "Good timing lets small pushes add up."
+  }
+ ]
+}

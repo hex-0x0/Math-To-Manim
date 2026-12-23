@@ -353,7 +353,7 @@ def test_a_pulse_moves_at_the_wave_speed_and_renders(tmp_path):
     runner, _ = _runner(tmp_path, [])
     run_dir, _ = runner.ask("pulse", plan=PULSE_PLAN, to="gif")
     assert "moves at 1.00 m/s" in (run_dir / "answer.md").read_text()
-    assert json.loads((run_dir / "figure.json").read_text())["kind"] == "profiles"
+    assert json.loads((run_dir / "figure.json").read_text())["kind"] == "chart"
     data = np.load(run_dir / "data.npz")
     assert data["scene.0.y"].shape == (600, 201) and data["scene.2.value"].shape == (600, 1, 201)
 
@@ -423,7 +423,7 @@ def test_a_quantity_may_use_the_ones_above_it():
 
 
 @pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling", "newtons_cradle",
-                                  "magnetic_bottle",
+                                  "magnetic_bottle", "maxwell_speeds", "swing_resonance",
                                   "magnetorotational_instability"])
 def test_example_simulations_still_pass(name):
     from phy.sim import run
@@ -664,3 +664,162 @@ def test_comparing_values_draws_them_together(tmp_path, capsys):
     for bad in (["k=1,2", "m=1,2"], ["k=1,1"], ["zz=1,2"]):
         with pytest.raises(ValueError):
             _apply_change(runner, run_dir, bad)
+
+
+# --------------------------------------------------------------------- #
+# Swarms, charts, and the beats that show them                          #
+# --------------------------------------------------------------------- #
+
+RESONANCE = {
+    "title": "Resonance",
+    "params": {"w": {"value": 1.0, "unit": "rad/s", "description": "driving frequency"},
+               "c": {"value": 0.2, "unit": "1/s", "description": "damping"}, "F": 0.3},
+    "state": {"x": {"initial": 0, "label": "position", "unit": "m"}, "v": 0},
+    "equations": {"x": "v", "v": "F*cos(w*t) - c*v - x"},
+    "quantities": {"amp": {"expr": "x", "reduce": "max", "from": 60, "unit": "m",
+                           "description": "steady amplitude"},
+                   "amp_theory": {"expr": "F/sqrt((1 - w**2)**2 + (c*w)**2)", "unit": "m",
+                                  "description": "amplitude from theory"}},
+    "checks": {"expect": [{"value": "amp", "equals": "amp_theory", "rtol": 0.02}]},
+    "t_end": 90,
+}
+RESONANCE_PLAN = {
+    **SIM_PLAN, "title": "Resonance", "sim": RESONANCE,
+    "scene": {"items": [{"type": "anchor", "at": [-4, 0]},
+                        {"type": "spring", "from": [-4, 0], "to": ["x", 0]},
+                        {"type": "particle", "at": ["x", 0], "size": "l"}]},
+    "answer": {"text": "The swing settles at {amp:.2f} m.", "numbers": ["amp"]},
+    "figure": {"sweep": "w", "range": [0.4, 1.8], "points": 9, "quantity": "amp",
+               "theory": "amp_theory"},
+    "video": [{"kind": "compare", "param": "w", "values": [0.5, 1.0], "t_max": 60, "speed": 12,
+               "caption": "Only the right rhythm builds up."}],
+    "beats": [{"kind": "headline", "text": "When does a push add up?"},
+              {"kind": "chart", "caption": "The peak sits at the natural frequency."}],
+}
+BROWNIAN = {
+    "title": "Brownian motion", "params": {"D": {"value": 0.5, "unit": "m^2/s"}},
+    "swarm": {"count": 1000, "seed": 3, "state": {"x": 0, "y": 0}, "equations": {"x": 0, "y": 0},
+              "noise": {"x": "sqrt(2*D)", "y": "sqrt(2*D)"}},
+    "derived": {"msd": {"expr": "x**2 + y**2", "over": "mean", "label": "mean square distance",
+                        "unit": "m^2"}},
+    "quantities": {"rate": {"expr": "msd", "reduce": "slope", "description": "spreading rate"}},
+    "checks": {"expect": [{"value": "rate", "equals": "4*D", "rtol": 0.1}]}, "t_end": 5,
+}
+BROWNIAN_PLAN = {
+    **SIM_PLAN, "title": "Brownian motion", "sim": BROWNIAN,
+    "scene": {"items": [{"type": "swarm", "at": ["x", "y"], "size": "s"},
+                        {"type": "particle", "body": 0, "at": ["x", "y"], "color": "red",
+                         "trail": 5}]},
+    "answer": {"text": "It spreads at {rate:.2f} square metres a second.", "numbers": ["rate"]},
+    "figure": {"histogram": "x", "theory": "exp(-q**2/(20*D))/sqrt(20*pi*D)",
+               "x_label": "distance (m)"},
+    "video": [{"kind": "sim", "t_max": 5}],
+    "beats": [{"kind": "chart", "caption": "A bell curve."}],
+}
+
+
+@pytest.mark.parametrize("plan", [RESONANCE_PLAN, BROWNIAN_PLAN], ids=["sweep", "swarm"])
+def test_charts_match_their_theory(plan, tmp_path):
+    import numpy as np
+
+    assert plan_mod.validate(plan, None) == []
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("q", plan=plan, to="plot")
+    chart = json.loads((run_dir / "chart.json").read_text())
+    lines = {line["label"]: line for line in chart["lines"]}
+    found, theory = lines["simulated"], lines["theory"]
+    if found["style"] == "points":
+        assert len(found["x"]) == 9 and np.allclose(
+            found["y"], np.interp(found["x"], theory["x"], theory["y"]), rtol=0.03)
+    else:
+        middles = np.add(found["x"][1:], found["x"][:-1]) / 2
+        expected = np.interp(middles, theory["x"], theory["y"])
+        assert np.abs(np.array(found["y"]) - expected).max() < 0.05
+        assert np.sum(np.diff(found["x"]) * found["y"]) == pytest.approx(1)
+
+
+def test_axes_that_skip_zero_start_on_a_round_number():
+    pytest.importorskip("manim")
+    from mythos.lesson.components import _on_tick
+
+    assert _on_tick(0.04, 1.3, 0.5) == 0 and _on_tick(100.3, 102, 0.5) == 100
+    assert _on_tick(-0.3, 1.0, 0.5) == -0.3  # ticks count from zero here
+    assert _on_tick(-1.3, -0.2, 0.5) == -1.5
+
+
+def test_a_phase_portrait_is_a_chart(tmp_path):
+    plan = {**SIM_PLAN, "figure": {"series": ["v"], "against": "x"},
+            "beats": [{"kind": "chart"}]}
+    assert plan_mod.validate(plan, None) == []
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("q", plan=plan, to="plot")
+    line, = json.loads((run_dir / "chart.json").read_text())["lines"]
+    assert max(line["x"]) == pytest.approx(1, abs=1e-3)
+    assert max(line["y"]) == pytest.approx(2, abs=1e-3)  # x0 * sqrt(k/m)
+
+
+def test_compare_beats_are_solved_before_manim(tmp_path):
+    import numpy as np
+
+    runner, _ = _runner(tmp_path, [])
+    lesson = plan_mod.fill(RESONANCE_PLAN, {"amp": 1.0})
+    runner._prepare_beats(tmp_path, lesson, "video")
+    data = np.load(tmp_path / "compare-beat-video-0.npz")
+    late = data["0.t"] > 60
+    small, large = (np.abs(data[f"{k}.scene.2.at_x"][late]).max() for k in (0, 1))
+    assert large > 3 * small
+
+
+def test_gravity_between_bodies_keeps_their_momentum_and_energy():
+    from phy.sim import run
+
+    result = run({
+        "swarm": {"count": 20, "state": {"x": "g1", "y": "g2", "vx": "g3/2", "vy": "g4/2"},
+                  "pair": {"fx": "d_x/(d_x**2+d_y**2+0.1)**1.5/N",
+                           "fy": "d_y/(d_x**2+d_y**2+0.1)**1.5/N",
+                           "pe": "-1/sqrt(d_x**2+d_y**2+0.1)/N/2"},
+                  "equations": {"x": "vx", "y": "vy", "vx": "fx", "vy": "fy"}},
+        "derived": {"E": {"expr": "(vx**2+vy**2)/2 + pe", "over": "sum"},
+                    "p": {"expr": "vx", "over": "sum"}},
+        "checks": {"invariants": [{"expr": "E", "rtol": 1e-4}, {"expr": "p", "rtol": 1e-6}]},
+        "t_end": 4})
+    assert result.verified, [c for c in result.checks if not c.passed]
+
+
+def test_a_swarm_repeats_exactly_and_the_seed_matters():
+    from phy.sim import run
+
+    def last(seed):
+        spec = {**BROWNIAN, "swarm": {**BROWNIAN["swarm"], "seed": seed, "count": 5}, "t_end": 1}
+        return run(spec).space.values["x"][-1].tolist()
+
+    assert last(1) == last(1) != last(2)
+
+
+@pytest.mark.parametrize("swarm, problem", [
+    ({"count": 5000}, "whole number from 2 to 1000"),
+    ({"pair": {"f": "d_x"}, "count": 500}, "whole number from 2 to 200"),
+    ({"equations": {"x": 0}}, "d/dt for exactly"),
+    ({"noise": {"q": 1}}, "noise may only name"),
+    ({"state": {"x": "z1", "y": 0}}, "unknown name"),
+    ({"walls": 1}, "may have only"),
+])
+def test_bad_swarms_are_named(swarm, problem):
+    from phy.sim import check_spec
+
+    errors = check_spec({**BROWNIAN, "swarm": {**BROWNIAN["swarm"], **swarm}})
+    assert any(problem in e for e in errors), errors
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"figure": {**RESONANCE_PLAN["figure"], "sweep": "q"}}, "must name a parameter"),
+    ({"figure": {**RESONANCE_PLAN["figure"], "quantity": "x"}}, "is not a quantity"),
+    ({"figure": {**RESONANCE_PLAN["figure"], "points": 500}}, "whole number from 5"),
+    ({"figure": {"histogram": "x", "x_label": "x"}}, "needs sim.swarm"),
+    ({"figure": {"series": ["x"]}}, "a chart beat shows the figure"),
+    ({"video": [{"kind": "compare", "param": "w", "values": [1]}]}, "2 or 3 different"),
+    ({"video": [{"kind": "compare", "param": "q", "values": [1, 2]}]}, "is not a parameter"),
+])
+def test_bad_charts_and_comparisons_are_named(change, problem):
+    errors = plan_mod.validate({**RESONANCE_PLAN, **change}, None)
+    assert any(problem in e for e in errors), errors

@@ -149,6 +149,13 @@ hit along in order, and bounces that pile up without end are refused instead of
 letting the ball fall through the floor. See
 [`newtons_cradle.json`](examples/plans/newtons_cradle.json).
 
+**Many bodies and random motion** are a `swarm`: up to 1000 alike bodies (200 if
+they act on each other) with random starts, pair forces and noise. Runs repeat
+exactly, because the random numbers come from a seed. `derived` takes the mean,
+sum or spread over the bodies. With noise, the check is that half the time step
+along the same random path gives the same motion. See
+[`maxwell_speeds.json`](examples/plans/maxwell_speeds.json).
+
 **3D scenes** give positions as `[x, y, z]`, with a floor grid for depth and an
 optional camera angle; see
 [`magnetic_bottle.json`](examples/plans/magnetic_bottle.json). The view is
@@ -156,10 +163,17 @@ orthographic and fixed, and items are drawn in list order, so nothing hides
 behind anything else.
 
 Scene items are particles (with trails), rods, springs, arrows, circles,
-turning disks, anchors, live text, curves (a string, a wave) and heatmaps (a
+turning disks, anchors, live text, swarms, curves (a string, a wave) and heatmaps (a
 field as colour). Their positions are expressions of the
 simulated state, so the GIF (matplotlib) and the video and explainer (Manim)
 draw every frame from the same solved arrays.
+
+The **figure** need not be a curve over time. It can also be a sweep (the
+simulation repeated for up to 40 values of a parameter, e.g. a resonance curve),
+one series against another (a phase portrait), a histogram over a swarm, or a
+field at several times. In a sweep, values whose checks fail are left out and
+the figure says how many; the comparison with theory is the drawn curve. See
+[`swing_resonance.json`](examples/plans/swing_resonance.json).
 
 ### How a run works
 
@@ -186,6 +200,8 @@ draw every frame from the same solved arrays.
 | `value` | One computed number in large type, e.g. "Each swing keeps 53% of its angle" |
 | `plot` | Model series drawn over time, with marks at computed times |
 | `sim` | The scene playing: the simulated system moving, with a clock |
+| `compare` | The scene side by side for 2 or 3 values of a parameter, each solved and checked |
+| `chart` | The figure, when it is a sweep, phase portrait, histogram or field snapshot |
 | `rig` | The pendulum moving next to its own trace (pendulum model only) |
 
 ### Options
@@ -218,6 +234,7 @@ runs/ask/<timestamp>-<slug>/
   explainer.mp4     explainer (render-explainer.log)
   lesson_scene.py   the fixed Manim template
   compare-*.png/gif comparisons, if you asked for any
+  chart.json        the figure's curves, if it is not a curve over time
   manifest.json     timings, outputs, skipped levels and status
 ```
 

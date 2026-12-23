@@ -85,8 +85,9 @@ def _downsample(t: np.ndarray, *ys: np.ndarray, upto: float | None = None):
 
 
 def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height: float,
-          log: bool = False, time_unit: str = "s") -> VGroup:
-    """Axes over time.
+          log: bool = False, time_unit: str = "s", x_min: float = 0.0,
+          x_label: str | None = None) -> VGroup:
+    """Axes over time, or over anything else with ``x_label``.
 
     With ``log``, lo and hi are whole decades and the data are plotted as
     ``log10(y) - lo``, so the time axis (always drawn at 0) sits at the bottom.
@@ -100,24 +101,28 @@ def _axes(t_max: float, lo: float, hi: float, y_label: str, width: float, height
         pad = 0.08 * ((hi - lo) or 1.0)
         lo, hi = lo - pad, hi + pad
         y_step = _nice_step(hi - lo)
+        lo = _on_tick(lo, hi, y_step)
+    x_min = _on_tick(x_min, t_max, _nice_step(t_max - x_min))
     axes = Axes(
-        x_range=[0, t_max, _nice_step(t_max)],
+        x_range=[x_min, t_max, _nice_step(t_max - x_min)],
         y_range=[lo, hi, y_step],
         x_length=width, y_length=height, tips=False,
         axis_config={"color": MUTED, "include_numbers": True, "font_size": 20,
                      "decimal_number_config": {"num_decimal_places": _decimals(y_step)}},
-        x_axis_config={"decimal_number_config": {"num_decimal_places": _decimals(_nice_step(t_max))}},
+        x_axis_config={"decimal_number_config": {"num_decimal_places": _decimals(_nice_step(t_max - x_min))}},
         y_axis_config={"include_numbers": not log},
     )
     if log:
         axes.y_axis.add_labels({k: MathTex(f"10^{{{int(k + decade)}}}", font_size=26,
                                            color=MUTED)
                                 for k in np.arange(lo, hi + 0.5, y_step)})
-    x_label = Text(f"time ({time_unit})" if time_unit else "time", font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
+    if x_label is None:
+        x_label = f"time ({time_unit})" if time_unit else "time"
+    x_lab = Text(x_label, font_size=20, color=MUTED).next_to(axes, DOWN, buff=0.15)
     # Left-aligned at the axis, so a long name runs into the plot, not off the frame.
     y_lab = Text(y_label, font_size=20, color=MUTED).next_to(axes.y_axis, UP, buff=0.15)
     y_lab.align_to(axes.y_axis, LEFT)
-    return VGroup(axes, x_label, y_lab)
+    return VGroup(axes, x_lab, y_lab)
 
 
 def _nice_step(span: float) -> float:
@@ -127,6 +132,12 @@ def _nice_step(span: float) -> float:
         if raw <= m * mag:
             return float(m * mag)
     return float(10 * mag)
+
+
+def _on_tick(lo: float, hi: float, step: float) -> float:
+    """The start of an axis that does not include zero, moved down to a round number:
+    Manim counts ticks from the start, and labels are rounded, so 0.04 would read 0.0."""
+    return float(np.floor(lo / step + 1e-9) * step) if lo > 0 or hi < 0 else lo
 
 
 def _decimals(step: float) -> int:
@@ -353,24 +364,17 @@ def _heatmap(item: dict, values: np.ndarray, t_all: np.ndarray, clock, m, scale:
     return image.add_updater(follow)
 
 
-def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
-    """The simulated system moving: every frame is drawn from the solved arrays."""
+def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: float = 12.4,
+            height: float = 6.0, view: list | None = None) -> list:
+    """The scene's items as mobjects that follow ``clock``, fitted into one area."""
     from manim import Arrow, Circle, VMobject
 
-    from phy.scene import TYPES, frame_times, sample, spring_points
+    from phy.scene import TYPES, sample, spring_points
 
-    look = meta["scene"]
     t_all = data["t"]
-    # Never play past the end of the simulation (the picture would just freeze).
-    t_max = min(float(beat.get("t_max") or 10.0), float(t_all[-1]))
-    speed = float(beat.get("speed", 1.0))
-    run_time = float(beat.get("duration") or frame_times(t_all, t_max, speed, 1)[-1] / speed)
-    x0, x1, y0, y1 = look["view"]
-    width, height = 12.4, 6.0
+    x0, x1, y0, y1 = view or look["view"]
     scale = min(width / (x1 - x0), height / (y1 - y0))
     centre = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
-    origin = UP * 0.45
-    clock = ValueTracker(0.0)
 
     def m(xy):
         xy = (np.asarray(xy, dtype=float) - centre) * scale
@@ -453,6 +457,18 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
                 return VMobject(stroke_color=c, stroke_width=1 if item.get("thin") else 4
                                 ).set_points_as_corners(
                     [m((x, y)) for x, y in zip(xs, ys)])
+        elif kind == "swarm":
+            unit = Circle(radius=0.018 + 0.004 * item["size"]).points
+
+            def draw():
+                now = clock.get_value()
+                xs = sample(_scene_arrays(data, i, "x"), t_all, now)
+                ys = sample(_scene_arrays(data, i, "y"), t_all, now)
+                at = (np.c_[xs, ys] - centre) * scale
+                at = origin + np.c_[at, np.zeros(len(at))]
+                # One shape holding every dot: hundreds of separate ones are slow.
+                dots = VMobject(stroke_width=0, fill_color=c, fill_opacity=0.85)
+                return dots.set_points((at[:, None, :] + unit[None, :, :]).reshape(-1, 3))
         elif kind == "anchor":
             def draw():
                 p = m(P(i, "at"))
@@ -471,8 +487,18 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
         assert kind in TYPES
         return always_redraw(draw)
 
-    mobs = [make(i, item) for i, item in enumerate(look["items"])]
+    return [make(i, item) for i, item in enumerate(look["items"])]
+
+
+def _play_systems(scene: Scene, cap: Captions, beat: dict, clock: ValueTracker, mobs: list,
+                  t_end: float):
+    """Run the clock over ``mobs``, with the time shown top right."""
     from manim import DecimalNumber, Group
+
+    # Never play past the end of the simulation (the picture would just freeze).
+    t_max = min(float(beat.get("t_max") or 10.0), t_end)
+    speed = float(beat.get("speed", 1.0))
+    run_time = float(beat.get("duration") or t_max / max(speed, 1e-9))
 
     stamp = VGroup(Text("t =", font_size=22, color=MUTED),
                    DecimalNumber(0, num_decimal_places=1, font_size=34, color=MUTED))  # matches Text 22
@@ -487,8 +513,85 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
     scene.play(FadeOut(Group(*mobs, stamp)), run_time=0.5)
 
 
+def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
+    """The simulated system moving: every frame is drawn from the solved arrays."""
+    clock = ValueTracker(0.0)
+    _play_systems(scene, cap, beat, clock, _system(meta["scene"], data, clock),
+                  float(data["t"][-1]))
+
+
+def compare(scene: Scene, cap: Captions, beat: dict, data, meta):
+    """The system for several values of one parameter, on one clock and to one scale."""
+    systems = json.loads(Path(beat["file"]).with_suffix(".json").read_text(encoding="utf-8"))
+    arrays = dict(np.load(Path(beat["file"]).with_suffix(".npz")))
+    views = np.array([s["scene"]["view"] for s in systems])
+    view = [views[:, 0].min(), views[:, 1].max(), views[:, 2].min(), views[:, 3].max()]
+    for items in zip(*(s["scene"]["items"] for s in systems)):
+        if items[0]["type"] == "heatmap":  # the same colours mean the same values
+            shared = [min(i["range"][0] for i in items), max(i["range"][1] for i in items)]
+            for item in items:
+                item["range"] = shared
+    clock, count = ValueTracker(0.0), len(systems)
+    stacked = (view[1] - view[0]) / (view[3] - view[2]) > 1.8  # flat scenes go one above another
+    width, height = (12.4, 5.7 / count) if stacked else (13.0 / count, 5.7)
+    mobs = []
+    for k, system in enumerate(systems):
+        place = (k - (count - 1) / 2)
+        middle = UP * 0.35 + (DOWN * place * height if stacked else RIGHT * place * width)
+        name = Text(system["label"], font_size=24, color=ACCENT)
+        name.move_to(middle + UP * (height / 2 - 0.15))
+        own = {key.split(".", 1)[1]: v for key, v in arrays.items() if key.startswith(f"{k}.")}
+        mobs += [name, *_system(system["scene"], own, clock, middle + DOWN * 0.2, width - 0.3,
+                                height - 0.6, view)]
+    _play_systems(scene, cap, beat, clock, mobs,
+                  min(float(arrays[f"{k}.t"][-1]) for k in range(count)))
+
+
+def chart(scene: Scene, cap: Captions, beat: dict, data, meta):
+    """The plan's figure, when its x axis is not time: a sweep, distribution or portrait."""
+    from manim import VMobject
+
+    figure = json.loads(Path(beat["file"]).read_text(encoding="utf-8"))
+    xs = np.concatenate([line["x"] for line in figure["lines"]])
+    ys = np.concatenate([line["y"] for line in figure["lines"]])
+    group = _axes(float(xs.max()), float(ys.min()), float(ys.max()), plain(figure["y_label"]),
+                  width=11.5, height=5.0, x_min=float(xs.min()),
+                  x_label=plain(figure["x_label"])).shift(UP * 0.35)
+    axes = group[0]
+    scene.play(FadeIn(group), run_time=0.6)
+    cap.set(beat.get("caption"))
+    drawn, labels = VGroup(), []
+    anims = []
+    for k, line in enumerate(figure["lines"]):
+        color = COLORS[k % len(COLORS)]
+        labels.append((line["label"], color))
+        if line["style"] == "points":
+            shape = VGroup(*[Dot(axes.c2p(x, y), radius=0.06, color=color)
+                             for x, y in zip(line["x"], line["y"])])
+            anims.append(FadeIn(shape, lag_ratio=0.1))
+        elif line["style"] == "bars":
+            edges, tops = line["x"], line["y"]
+            shape = VGroup(*[VMobject(stroke_width=1, stroke_color=color, fill_color=color,
+                                      fill_opacity=0.4).set_points_as_corners(
+                [axes.c2p(a, 0), axes.c2p(a, top), axes.c2p(b, top), axes.c2p(b, 0),
+                 axes.c2p(a, 0)]) for a, b, top in zip(edges, edges[1:], tops)])
+            anims.append(FadeIn(shape, lag_ratio=0.1))
+        else:
+            step = max(1, len(line["x"]) // MAX_POINTS)
+            shape = VMobject(stroke_color=color, stroke_width=3).set_points_as_corners(
+                [axes.c2p(x, y) for x, y in zip(line["x"][::step], line["y"][::step])])
+            anims.append(Create(shape))
+        drawn.add(shape)
+    legend = _legend(labels).to_corner(UP + RIGHT, buff=0.4) if len(labels) > 1 else VGroup()
+    if len(labels) > 1:
+        scene.play(FadeIn(legend), run_time=0.4)
+    scene.play(*anims, run_time=beat.get("duration", 4.0), rate_func=linear)
+    scene.wait(beat.get("hold", 2.0))
+    scene.play(FadeOut(VGroup(group, legend, drawn)), run_time=0.5)
+
+
 BEATS = {"headline": headline, "equation": equation, "value": value, "plot": plot, "rig": rig,
-         "sim": sim}
+         "sim": sim, "compare": compare, "chart": chart}
 
 
 def run_lesson(scene: Scene, folder: Path, key: str = "beats") -> None:
@@ -502,6 +605,10 @@ def run_lesson(scene: Scene, folder: Path, key: str = "beats") -> None:
     for i, beat in enumerate(lesson[key]):
         scene.next_section(f"beat_{i:02d}_{beat['kind']}")
         cap.clear()  # a caption belongs to its own beat
+        if beat["kind"] == "compare":
+            beat = beat | {"file": str(folder / f"compare-beat-{key}-{i}.npz")}
+        if beat["kind"] == "chart":
+            beat = beat | {"file": str(folder / "chart.json")}
         BEATS[beat["kind"]](scene, cap, beat, data, meta)
     cap.clear()
     scene.wait(0.5)

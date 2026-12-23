@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 
 from phy.fields import Space
+from phy.swarm import Crowd
 from phy.sim import SpecError, compile_expr, on_grid, parse
 
 TYPES = {
@@ -31,6 +32,7 @@ TYPES = {
     "curve": (),
     "heatmap": (),
     "floor": (),
+    "swarm": (),
 }
 #: Okabe-Ito, colour-blind safe; light variants for dark backgrounds are in the Manim beat.
 COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D55E00",
@@ -45,10 +47,12 @@ CAMERA = {"azimuth": 35.0, "elevation": 22.0}
 SIZES = {"s": 5, "m": 9, "l": 14}
 
 
-def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()) -> list[str]:
+def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = (),
+                swarm: Any = ()) -> list[str]:
     """Problems with a scene, given the names its expressions may use (t is added).
 
-    ``fields`` and their grid ``axes`` may be used by curves and heatmaps only.
+    ``fields`` and their grid ``axes`` may be used by curves and heatmaps only, and the names
+    of a ``swarm`` by swarm items and by items that follow one ``body``.
     """
     if not isinstance(scene, dict) or not isinstance(scene.get("items"), list) \
             or not scene["items"]:
@@ -73,6 +77,22 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
         if kind not in TYPES:
             errors.append(f"{where}: type must be one of {sorted(TYPES)}")
             continue
+        own_body = ()
+        if "body" in item:
+            own_body = swarm
+            if not swarm or not isinstance(item["body"], int) or item["body"] < 0:
+                errors.append(f"{where}.body must be the number of a body in sim.swarm")
+        if kind == "swarm":
+            point = item.get("at")
+            if not swarm:
+                errors.append(f"{where}: a swarm item needs sim.swarm")
+            elif not (isinstance(point, list) and len(point) == (3 if solid else 2)):
+                errors.append(f"{where}.at must be " + ("[x, y, z]" if solid else "[x, y]"))
+            else:
+                for axis, text in zip("xyz", point):
+                    need(f"{where}.at.{axis}", text, swarm)
+            if "bodies" in item and not _interval(item["bodies"]):
+                errors.append(f"{where}.bodies must be [first, last + 1]")
         for key in TYPES[kind]:
             point = item.get(key)
             size = 3 if solid and kind != "text" else 2
@@ -82,7 +102,7 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                                  else "[x, y]"))
                 continue
             for axis, text in zip("xyz", point):
-                need(f"{where}.{key}.{axis}", text)
+                need(f"{where}.{key}.{axis}", text, own_body)
         if kind == "curve":
             own = "s" in item
             if own and not _interval(item["s"]):
@@ -110,7 +130,7 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                 errors.append(f"{where}.range must be [lo, hi] numbers")
         for key in ("radius", "angle", "scale"):
             if key in item:
-                need(f"{where}.{key}", item[key])
+                need(f"{where}.{key}", item[key], own_body)
         if kind in ("circle", "disk") and "radius" not in item:
             errors.append(f"{where}: {kind} needs a radius")
         if kind == "text":
@@ -119,7 +139,7 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                 errors.append(f"{where}: text needs a text string")
             else:
                 for field in _fields(text):
-                    if field not in names:
+                    if field not in names and field not in own_body:
                         errors.append(f"{where}: {{{field}}} names nothing in the simulation")
         if item.get("color", "blue") not in COLORS:
             errors.append(f"{where}: color must be one of {sorted(COLORS)}")
@@ -136,7 +156,7 @@ def is_3d(scene: dict) -> bool:
     return any(isinstance(item, dict) and (
         item.get("type") == "floor" or "z" in item
         or any(isinstance(item.get(k), list) and len(item[k]) == 3
-               for k in TYPES.get(item.get("type"), ()))) for item in scene["items"])
+               for k in (*TYPES.get(item.get("type"), ()), "at"))) for item in scene["items"])
 
 
 class _Camera:
@@ -177,7 +197,7 @@ def _fields(template: str) -> list[str]:
 
 
 def evaluate(scene: dict, env: dict[str, Any], n: int,
-             space: Space | None = None) -> tuple[dict, dict[str, np.ndarray]]:
+             space: Space | Crowd | None = None) -> tuple[dict, dict[str, np.ndarray]]:
     """The scene as JSON-able metadata plus arrays, one value per time sample.
 
     Array keys are ``"<item index>.<field>"``, e.g. ``"0.at_x"``, ``"2.to_y"``.
@@ -187,9 +207,11 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
     camera = _Camera(scene) if is_3d(scene) else None
     arrays: dict[str, np.ndarray] = {}
 
+    shared = env
+
     def arr(text: Any) -> np.ndarray:
-        fn, used = compile_expr(text, env)
-        return np.broadcast_to(np.asarray(fn(*[env[a] for a in used]), dtype=float),
+        fn, used = compile_expr(text, own)
+        return np.broadcast_to(np.asarray(fn(*[own[a] for a in used]), dtype=float),
                                (n,)).copy()
 
     def along(text: Any, interval: list[float]) -> np.ndarray:
@@ -203,6 +225,11 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
     items = []
     for i, item in enumerate(scene["items"]):
         kind = item["type"]
+        own = shared
+        if "body" in item:
+            if item["body"] >= space.swarm.count:
+                raise SpecError(f"scene.items[{i}].body: there are {space.swarm.count} bodies")
+            own = shared | space.body(item["body"])
         meta = {"type": kind, "color": COLORS[item.get("color", "blue")],
                 "label": item.get("label"), "size": SIZES.get(item.get("size", "m"), 9),
                 "trail": float(item.get("trail", 0.0)), "dashed": bool(item.get("dashed"))}
@@ -224,6 +251,10 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
                     else on_grid(item.get(key, 0), env, space, n).astype(np.float32)
                     for key in (("x", "y", "z") if camera else ("x", "y"))]
             arrays[f"{i}.x"], arrays[f"{i}.y"] = camera(*line) if camera else line
+        if kind == "swarm":
+            point = [on_grid(text, env, space, n)[:, slice(*item.get("bodies", (None, None)))]
+                     .astype(np.float32) for text in item["at"]]
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = camera(*point) if camera else point
         if kind == "floor":  # drawn as a thin grey curve
             x, y = _floor_path(float(item["size"]))
             z = arr(item.get("z", 0))[:, None]
@@ -244,7 +275,7 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
                      "extent": [float(x[0]), float(x[-1])] + [
                          float(a) for a in (item["y"] if y is None else (y[0], y[-1]))]}
         if kind == "text":
-            values = {k: np.broadcast_to(np.asarray(v, dtype=float), (n,)) for k, v in env.items()}
+            values = {k: np.broadcast_to(np.asarray(v, dtype=float), (n,)) for k, v in own.items()}
             fields = _fields(item["text"])
             arrays[f"{i}.text"] = np.array(
                 [item["text"].format(**{f: values[f][j] for f in fields}) for j in range(n)])
@@ -252,7 +283,7 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
     if scene.get("view") and not camera:
         view = _fit_waves(scene["view"], scene, arrays)
     else:
-        view = _auto_view(items, arrays)
+        view = bounds(items, arrays)
     if camera:  # text sits at a fraction of the picture, since its plane is not x, y
         for i, item in enumerate(items):
             if item["type"] == "text":
@@ -275,10 +306,11 @@ def _fit_waves(view: list[float], scene: dict, arrays: dict[str, np.ndarray]) ->
     return [x0, x1, y0, y1]
 
 
-def _auto_view(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
+def bounds(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
+    """A view that holds everything the scene draws, at every moment."""
     xs, ys = [], []
     for i, item in enumerate(items):
-        if item["type"] == "curve":
+        if item["type"] in ("curve", "swarm"):
             xs.append(arrays[f"{i}.x"])
             ys.append(arrays[f"{i}.y"])
         if item["type"] == "heatmap":
@@ -374,6 +406,9 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
         elif kind == "curve":
             line, = ax.plot([], [], color=c, lw=0.6 if item.get("thin") else 2.2, ls="--" if item["dashed"] else "-")
             artists.append((i, item, (line,)))
+        elif kind == "swarm":
+            dots, = ax.plot([], [], "o", color=c, ms=0.55 * item["size"], alpha=0.75, mew=0)
+            artists.append((i, item, (dots,)))
         elif kind == "heatmap":
             image = ax.imshow(arrays[f"{i}.value"][0], origin="lower", extent=item["extent"],
                               cmap=MAPS[item["map"]], vmin=item["range"][0],
@@ -435,7 +470,7 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
             elif kind == "anchor":
                 p = P(i, "at", when)
                 parts[0].set_data([p[0] - 0.06 * span, p[0] + 0.06 * span], [p[1], p[1]])
-            elif kind == "curve":
+            elif kind in ("curve", "swarm"):
                 parts[0].set_data(sample(arrays[f"{i}.x"], t, when),
                                   sample(arrays[f"{i}.y"], t, when))
             elif kind == "heatmap":
