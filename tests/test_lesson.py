@@ -424,6 +424,7 @@ def test_a_quantity_may_use_the_ones_above_it():
 
 @pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling", "newtons_cradle",
                                   "magnetic_bottle", "maxwell_speeds", "swing_resonance",
+                                  "electric_dipole", "spinning_top",
                                   "magnetorotational_instability"])
 def test_example_simulations_still_pass(name):
     from phy.sim import run
@@ -823,3 +824,186 @@ def test_bad_swarms_are_named(swarm, problem):
 def test_bad_charts_and_comparisons_are_named(change, problem):
     errors = plan_mod.validate({**RESONANCE_PLAN, **change}, None)
     assert any(problem in e for e in errors), errors
+
+
+# --------------------------------------------------------------------- #
+# Fields of arrows, turning cameras, live graphs and kept solutions     #
+# --------------------------------------------------------------------- #
+
+VORTEX = {"type": "vectors", "vector": ["-(Y-b)/((X-a)**2+(Y-b)**2)", "(X-a)/((X-a)**2+(Y-b)**2)"],
+          "x": [-3, 3], "y": [-2, 2], "count": 15}
+
+
+def test_vectors_follow_the_field_and_cap_their_length():
+    import numpy as np
+
+    from phy.scene import check_scene, drawn_vectors, evaluate
+
+    scene = {"items": [VORTEX]}
+    assert check_scene(scene, {"a", "b"}) == []
+    t = np.linspace(0, 1, 5)
+    meta, arrays = evaluate(scene, {"t": t, "a": t, "b": 0.0}, 5)
+    for centre in (0.0, 1.0):  # it moves from 0 to 1 while t does
+        tails, v = drawn_vectors(meta["items"][0], arrays, 0, t, centre)
+        x, y = tails + v / 2
+        length = np.hypot(*v)
+        assert len(x) == 150 and np.isfinite(v).all()
+        assert np.allclose(v[0] * (x - centre) + v[1] * y, 0, atol=1e-6)  # round the centre
+        assert length.max() <= 6 / 15
+        assert length[np.argmax(np.hypot(x - centre, y))] < 0.8 * length.max()
+
+
+def test_an_infinite_field_has_no_arrow():
+    import numpy as np
+
+    from phy.scene import evaluate
+
+    item = VORTEX | {"vector": ["X/(X**2+Y**2)", 0], "x": [-1, 1], "y": [-1, 1], "count": 5}
+    _, arrays = evaluate({"items": [item]}, {"t": np.linspace(0, 1, 3)}, 3)
+    assert np.isfinite(arrays["0.vx"]).all() and arrays["0.vx"][0, 12] == 0
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"vector": ["X"]}, "must be [vx, vy]"), ({"vector": ["q", 0]}, "unknown name"),
+    ({"x": None}, "need x: [lo, hi]"), ({"count": 60}, "at most 900"), ({"full": 0}, "positive"),
+])
+def test_bad_vectors_are_named(change, problem):
+    from phy.scene import check_scene
+
+    errors = check_scene({"items": [VORTEX | change]}, {"a", "b"})
+    assert any(problem in e for e in errors), errors
+
+
+def test_grid_names_may_not_be_taken():
+    from phy.scene import check_scene
+
+    assert any("those names" in e for e in check_scene({"items": [VORTEX]}, {"a", "b", "X"}))
+
+
+def test_compared_systems_share_their_scales():
+    from phy.scene import share_scales
+
+    a, b = ([{"type": "vectors", "full": f}, {"type": "heatmap", "range": r}]
+            for f, r in ((1, [0, 2]), (3, [-1, 1])))
+    share_scales([a, b])
+    assert a == b == [{"type": "vectors", "full": 3}, {"type": "heatmap", "range": [-1, 2]}]
+
+
+def test_a_turning_camera_leaves_a_still_body_without_a_trail():
+    import numpy as np
+
+    from phy.scene import check_scene, evaluate, trail
+
+    scene = {"camera": {"azimuth": 0, "elevation": 0, "turn": 90}, "items": [
+        {"type": "particle", "at": [1, 2, 3], "trail": 10}, {"type": "floor", "size": 1},
+        {"type": "curve", "s": [0, 1], "x": 1, "y": 2, "z": "3*s"}]}
+    assert check_scene(scene, set()) == []
+    t = np.linspace(0, 1, 11)
+    meta, arrays = evaluate(scene, {"t": t}, 11)
+    # From along x the picture's horizontal is y; a quarter turn later it is -x.
+    assert arrays["0.at_x"][[0, -1]] == pytest.approx([2, -1])
+    assert np.allclose(arrays["2.x"][[0, -1]], [[2], [-1]], atol=1e-6)
+    x, y = trail(meta["items"][0], arrays, 0, t, 1.0)
+    assert np.allclose(x, -1) and np.allclose(y, 3)
+
+
+def test_a_sim_beat_may_draw_its_graph():
+    def errors(plot):
+        return plan_mod.validate({**SIM_PLAN, "video": [
+            {"kind": "sim", "t_max": 3, "plot": plot}]}, None)
+
+    assert errors(["x"]) == []
+    assert any("not in" in e for e in errors(["nope"]))
+    assert any("at most 3" in e for e in errors(["x"] * 4))
+
+
+@pytest.mark.parametrize("spec", [SPRING, BROWNIAN, PULSE], ids=["ode", "swarm", "field"])
+def test_a_slow_solution_is_kept_and_reused(spec, tmp_path, monkeypatch):
+    import copy
+
+    import numpy as np
+
+    from phy import sim
+
+    monkeypatch.setattr(sim, "WORTH_KEEPING", -1)
+    first = sim.run(spec, keep=tmp_path)
+    file, = tmp_path.iterdir()
+    solve = sim._integrate
+    monkeypatch.setattr(sim, "_integrate", None)  # solving again would fail
+    again = sim.run(spec, keep=tmp_path)
+    assert {k: q.value for k, q in again.quantities.items()} == \
+        {k: q.value for k, q in first.quantities.items()}
+    assert [(c.name, c.passed) for c in again.checks] == [(c.name, c.passed) for c in first.checks]
+    if first.space:
+        for name, values in first.space.values.items():
+            assert np.array_equal(values, again.space.values[name])
+
+    # Other checks reuse the motion, and still run.
+    strict = copy.deepcopy(spec)
+    strict["checks"]["expect"] = [{"value": next(iter(spec["quantities"])), "equals": "10**9"}]
+    assert not sim.run(strict, keep=tmp_path).verified
+
+    # Other physics is solved afresh, and so is a damaged file.
+    with pytest.raises(TypeError):
+        sim.run(spec | {"t_end": spec.get("t_end", 20) * 0.9}, keep=tmp_path)
+    monkeypatch.setattr(sim, "_integrate", solve)
+    file.write_bytes(b"damaged")
+    assert sim.run(spec, keep=tmp_path).verified
+
+
+def test_only_recent_solutions_are_kept(tmp_path, monkeypatch):
+    from phy import sim
+
+    monkeypatch.setattr(sim, "WORTH_KEEPING", -1)
+    monkeypatch.setattr(sim, "MAX_KEPT", 2)
+    for t_end in (10, 11, 12):
+        sim.run(SPRING | {"t_end": t_end}, keep=tmp_path)
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_live_text_is_set_like_manims_own():
+    pytest.importorskip("manim")
+    import numpy as np
+    from manim import Text
+
+    from mythos.lesson.components import _write
+
+    for text in ("speed 12.75 m/s", "θ = -0.5", "gap"):
+        ours, real = _write(text, 22, 0.0), Text(text, font_size=22)
+        assert np.ptp(ours[:, 0]) == pytest.approx(real.width, rel=0.03)
+        assert np.ptp(ours[:, 1]) == pytest.approx(real.height, rel=0.03)
+    one, two = _write("a", 22, 0.0), _write("a\na", 22, 0.0)
+    assert len(two) == 2 * len(one) and np.ptp(two[:, 1]) > 2 * np.ptp(one[:, 1])
+
+
+def test_every_kind_of_item_moves_in_manim():
+    pytest.importorskip("manim")
+    import numpy as np
+    from manim import ValueTracker
+
+    from mythos.lesson.components import _system
+    from phy.scene import evaluate
+
+    t = np.linspace(0, 1, 21)
+    items = [
+        {"type": "particle", "at": ["t", 0], "trail": 1, "label": "ball"},
+        {"type": "rod", "from": [0, 0], "to": ["t", 1]},
+        {"type": "spring", "from": [0, 0], "to": ["1+t", 1]},
+        {"type": "arrow", "from": ["t", 0], "vector": [1, 1]},
+        {"type": "circle", "center": ["t", 0], "radius": 1, "dashed": True},
+        {"type": "disk", "center": [0, 0], "radius": 1, "angle": "t"},
+        {"type": "anchor", "at": ["t", 1]}, {"type": "text", "at": [0, 1], "text": "{t:.1f}"},
+        {"type": "curve", "s": [0, 1], "x": "s", "y": "s*t"},
+        {"type": "vectors", "vector": ["1+t", "X"], "x": [-1, 1], "y": [-1, 1]},
+        {"type": "rod", "from": [0, 0], "to": [1, 1]}]
+    look, arrays = evaluate({"items": items}, {"t": t}, len(t))
+    clock = ValueTracker(0.0)
+    mobs = _system(look, {"t": t} | {f"scene.{k}": v for k, v in arrays.items()}, clock)
+    before = [mob.points.copy() for mob in mobs]
+    clock.set_value(0.8)
+    for mob in mobs:
+        mob.update()
+        assert len(mob.points) and len(mob.points) % 4 == 0 and np.isfinite(mob.points).all()
+    changed = [not np.array_equal(a, mob.points) for a, mob in zip(before, mobs)]
+    # Only the rim of the turning disk and the last rod stand still.
+    assert changed.count(False) == 2 and not mobs[-1].get_updaters()

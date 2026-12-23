@@ -135,12 +135,18 @@ C. Neither ("model": null, "sim": null) only for questions with nothing that mov
      add "y": [lo, hi] to draw it as a coloured bar (a hot rod). List it first, so other items lie on top.
    {{"type":"swarm","at":["x","y"],"size":"s","bodies":[0,150]}}   every body of a swarm as a dot (bodies
      optional: a range, to colour groups differently)
+   {{"type":"vectors","vector":["-Y/(X**2+Y**2)","X/(X**2+Y**2)"],"x":[-3,3],"y":[-2,2],"count":16}}
+     a FIELD OF FORCE OR FLOW as a grid of arrows (electric, magnetic, gravitational, wind, water): X and Y
+     are the point each arrow sits on, next to t, state, derived and params, so the field can follow moving
+     charges. Longer means stronger, capped near a source; "full" optionally sets the strength of a
+     full-length arrow. List it before the bodies. 2D only. Whenever a field causes the motion, show it.
    Any item may have "body": 0 to follow one body of the swarm: its expressions may then use that body's
      state, e.g. a red particle with a trail inside a gas.
    3D: when the motion is truly three-dimensional (a helix, a precessing top, a tilted orbit), give every
      position and vector as [x, y, z] and curves a "z" (z is up). Python projects it. Add
      {{"type":"floor","size":<half-width>,"z":<height>}} for depth, and optionally "camera":
-     {{"azimuth": 35, "elevation": 22}} (degrees) next to "items". Leave "view" out. Text positions become
+     {{"azimuth": 35, "elevation": 22, "turn": 40}} (degrees) next to "items"; turn swings the view slowly
+     round over the whole run, which shows depth (30 to 60; leave it out if the motion is hard to follow). Leave "view" out. Text positions become
      fractions of the picture, [0.03, 0.95] = top left. A sphere is a circle with a 3D center; draw rings
      as curves. No disk, anchor or heatmap in 3D.
    colors: blue orange green red purple sky yellow grey white. Pick t_end, initial values and the view so
@@ -181,7 +187,9 @@ LEVELS
 
 BEAT KINDS (for "video" and "beats")
 - sim: {{"kind":"sim","t_max":<seconds of simulated time>,"speed":<playback speed>,"caption":"..."}}
-  (the scene playing; only with a model or sim)
+  (the scene playing; only with a model or sim). Add "plot": ["<series>"] (1-3 series, one unit) to draw
+  their graph beside the scene on the same clock: the best way to show WHERE a curve comes from. The
+  scene is then half as wide. Use it for one sim beat, in place of a separate plot beat of those series.
 - compare: {{"kind":"compare","param":"zeta","values":[0.05,0.3],"t_max":...,"speed":...,"caption":"..."}}
   (the scene side by side for 2 or 3 values of one parameter; Python solves and checks each, so pick
   values for which every check still holds. Great for "what does X change?")
@@ -330,6 +338,10 @@ def _beats(ctx: _Context, where: str, beats: Any, max_beats: int, max_seconds: f
         if kind == "sim":
             if not ctx.meta.get("has_scene"):
                 ctx.errors.append(f"{at}: a sim beat needs a model or sim with a scene")
+            if beat.get("plot") is not None:
+                ctx.series_list(f"{at}: plot", beat["plot"])
+                if isinstance(beat["plot"], list) and len(beat["plot"]) > 3:
+                    ctx.errors.append(f"{at}: plot takes at most 3 series")
         if kind == "compare":
             values = beat.get("values")
             if not ctx.meta.get("has_scene"):

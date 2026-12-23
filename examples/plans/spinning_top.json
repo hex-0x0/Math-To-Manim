@@ -1,0 +1,437 @@
+{
+ "title": "Why a spinning top precesses instead of falling",
+ "claim": "Gravity's torque turns a spinning top's angular momentum sideways, so the axis circles instead of toppling.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Heavy symmetric top with a fixed tip",
+  "params": {
+   "I1": {
+    "value": 1,
+    "unit": "",
+    "description": "moment of inertia about axes through the tip, across the spin axis"
+   },
+   "I3": {
+    "value": 0.5,
+    "unit": "",
+    "description": "moment of inertia about the spin axis"
+   },
+   "W": {
+    "value": 1,
+    "unit": "",
+    "description": "weight times distance from tip to centre of mass (m g l)"
+   },
+   "w": {
+    "value": 8,
+    "unit": "",
+    "description": "spin rate"
+   },
+   "theta0": {
+    "value": 1.2,
+    "unit": "rad",
+    "description": "initial tilt from vertical"
+   },
+   "k": {
+    "value": 0.6,
+    "unit": "",
+    "description": "drawing scale of the angular momentum arrow"
+   }
+  },
+  "state": {
+   "nx": {
+    "initial": "sin(theta0)",
+    "label": "axis x",
+    "unit": ""
+   },
+   "ny": {
+    "initial": 0,
+    "label": "axis y",
+    "unit": ""
+   },
+   "nz": {
+    "initial": "cos(theta0)",
+    "label": "axis height",
+    "unit": ""
+   },
+   "Lx": {
+    "initial": "I3*w*sin(theta0)",
+    "label": "angular momentum x",
+    "unit": ""
+   },
+   "Ly": {
+    "initial": 0,
+    "label": "angular momentum y",
+    "unit": ""
+   },
+   "Lz": {
+    "initial": "I3*w*cos(theta0)",
+    "label": "vertical angular momentum",
+    "unit": ""
+   },
+   "phi": {
+    "initial": 0,
+    "label": "angle carried round the vertical",
+    "unit": "rad"
+   },
+   "psi": {
+    "initial": 0,
+    "label": "spin angle",
+    "unit": "rad"
+   }
+  },
+  "equations": {
+   "nx": "(Ly*nz - Lz*ny)/I1",
+   "ny": "(Lz*nx - Lx*nz)/I1",
+   "nz": "(Lx*ny - Ly*nx)/I1",
+   "Lx": "-W*ny",
+   "Ly": "W*nx",
+   "Lz": "0",
+   "phi": "(nx*(Lz*nx - Lx*nz) - ny*(Ly*nz - Lz*ny))/(I1*(nx**2+ny**2))",
+   "psi": "(Lx*nx+Ly*ny+Lz*nz)/I3 - nz*(nx*(Lz*nx - Lx*nz) - ny*(Ly*nz - Lz*ny))/(I1*(nx**2+ny**2))"
+  },
+  "derived": {
+   "theta": {
+    "expr": "atan2(sqrt(nx**2+ny**2), nz)",
+    "label": "tilt from vertical",
+    "unit": "rad"
+   },
+   "E": {
+    "expr": "(Lx**2+Ly**2+Lz**2-(Lx*nx+Ly*ny+Lz*nz)**2)/(2*I1) + (Lx*nx+Ly*ny+Lz*nz)**2/(2*I3) + W*nz",
+    "label": "energy",
+    "unit": ""
+   },
+   "Ls": {
+    "expr": "Lx*nx+Ly*ny+Lz*nz",
+    "label": "angular momentum along the axis",
+    "unit": ""
+   },
+   "n2": {
+    "expr": "nx**2+ny**2+nz**2",
+    "label": "axis length squared",
+    "unit": ""
+   }
+  },
+  "quantities": {
+   "Om_sim": {
+    "expr": "phi",
+    "reduce": "slope",
+    "unit": "rad per time unit",
+    "description": "measured average precession rate"
+   },
+   "Om_theory": {
+    "expr": "W/(I3*w)",
+    "unit": "rad per time unit",
+    "description": "fast-spin theory of precession rate, torque over spin angular momentum"
+   },
+   "T_prec": {
+    "expr": "2*pi/Om_sim",
+    "unit": "time units",
+    "description": "time for one precession circle"
+   },
+   "theta_max": {
+    "expr": "theta",
+    "reduce": "max",
+    "unit": "rad",
+    "description": "largest tilt reached"
+   },
+   "dip_deg": {
+    "expr": "(theta_max-theta0)*180/pi",
+    "unit": "deg",
+    "description": "size of the small nod below the release angle"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "energy is conserved",
+     "expr": "E",
+     "rtol": 1e-05
+    },
+    {
+     "name": "vertical angular momentum is conserved",
+     "expr": "Lz",
+     "rtol": 1e-06
+    },
+    {
+     "name": "spin angular momentum is conserved",
+     "expr": "Ls",
+     "rtol": 1e-05
+    },
+    {
+     "name": "axis keeps its length",
+     "expr": "n2",
+     "rtol": 1e-05
+    }
+   ],
+   "expect": [
+    {
+     "name": "precession rate matches torque over spin angular momentum",
+     "value": "Om_sim",
+     "equals": "Om_theory",
+     "rtol": 0.1
+    }
+   ]
+  },
+  "t_end": 25,
+  "time_unit": ""
+ },
+ "scene": {
+  "camera": {
+   "azimuth": 35,
+   "elevation": 25
+  },
+  "items": [
+   {
+    "type": "floor",
+    "size": 2.5,
+    "z": -1
+   },
+   {
+    "type": "rod",
+    "from": [
+     0,
+     0,
+     -1
+    ],
+    "to": [
+     0,
+     0,
+     0
+    ]
+   },
+   {
+    "type": "curve",
+    "s": [
+     0,
+     1
+    ],
+    "x": "0",
+    "y": "0",
+    "z": "2.6*s"
+   },
+   {
+    "type": "rod",
+    "from": [
+     0,
+     0,
+     0
+    ],
+    "to": [
+     "2*nx",
+     "2*ny",
+     "2*nz"
+    ]
+   },
+   {
+    "type": "curve",
+    "s": [
+     0,
+     1
+    ],
+    "x": "1.4*nx + 0.6*(-ny*cos(2*pi*s) - nz*nx*sin(2*pi*s))/sqrt(nx**2+ny**2)",
+    "y": "1.4*ny + 0.6*(nx*cos(2*pi*s) - nz*ny*sin(2*pi*s))/sqrt(nx**2+ny**2)",
+    "z": "1.4*nz + 0.6*sqrt(nx**2+ny**2)*sin(2*pi*s)"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "1.4*nx + 0.6*(-ny*cos(psi) - nz*nx*sin(psi))/sqrt(nx**2+ny**2)",
+     "1.4*ny + 0.6*(nx*cos(psi) - nz*ny*sin(psi))/sqrt(nx**2+ny**2)",
+     "1.4*nz + 0.6*sqrt(nx**2+ny**2)*sin(psi)"
+    ],
+    "color": "yellow",
+    "size": "s"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "2*nx",
+     "2*ny",
+     "2*nz"
+    ],
+    "color": "orange",
+    "size": "s",
+    "trail": 25
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "1.4*nx",
+     "1.4*ny",
+     "1.4*nz"
+    ],
+    "vector": [
+     0,
+     0,
+     -0.8
+    ],
+    "scale": 1,
+    "color": "green"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     0,
+     0,
+     0
+    ],
+    "vector": [
+     "k*Lx",
+     "k*Ly",
+     "k*Lz"
+    ],
+    "scale": 1,
+    "color": "blue"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "k*Lx",
+     "k*Ly",
+     "k*Lz"
+    ],
+    "vector": [
+     "-W*ny",
+     "W*nx",
+     0
+    ],
+    "scale": 0.9,
+    "color": "red"
+   },
+   {
+    "type": "particle",
+    "at": [
+     0,
+     0,
+     0
+    ],
+    "color": "white",
+    "size": "s"
+   },
+   {
+    "type": "text",
+    "at": [
+     0.03,
+     0.95
+    ],
+    "text": "blue: angular momentum"
+   },
+   {
+    "type": "text",
+    "at": [
+     0.03,
+     0.89
+    ],
+    "text": "red: torque    green: gravity"
+   }
+  ]
+ },
+ "answer": {
+  "text": "A spinning top has a large angular momentum pointing along its axis. Gravity pulls down, but the torque it creates about the tip is horizontal and at right angles to that axis. A torque changes angular momentum in the torque's own direction, so it swings the axis sideways, round the vertical. The faster the spin, the more angular momentum there is to turn, and the slower the circling. Released from rest, the top first dips slightly, then nods by about {dip_deg:.0f} degrees as it goes round. Friction eventually drains the spin, and then it falls.",
+  "equation": "\\Omega \\approx \\frac{mgl}{I_3\\,\\omega}",
+  "numbers": [
+   "Om_sim",
+   "Om_theory",
+   "T_prec",
+   "dip_deg"
+  ]
+ },
+ "figure": {
+  "sweep": "w",
+  "range": [
+   7,
+   20
+  ],
+  "points": 20,
+  "quantity": "Om_sim",
+  "theory": "Om_theory"
+ },
+ "gif": {
+  "t_max": 25,
+  "speed": 3
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 25,
+   "speed": 2.5,
+   "caption": "Gravity pulls down, yet the axis moves sideways."
+  },
+  {
+   "kind": "compare",
+   "param": "w",
+   "values": [
+    8,
+    16
+   ],
+   "t_max": 20,
+   "speed": 2.5,
+   "caption": "More spin means slower circling."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "Why doesn't a spinning top fall?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 25,
+   "speed": 2.5,
+   "caption": "Red torque pushes the blue angular momentum sideways."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "d\\vec{L}",
+    "=",
+    "\\vec{\\tau}",
+    "\\,dt"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "Angular momentum changes in the direction of the torque (twist)."
+  },
+  {
+   "kind": "sim",
+   "t_max": 10,
+   "speed": 1.2,
+   "plot": [
+    "theta"
+   ],
+   "caption": "It dips first, turns sideways, then climbs back."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\Omega",
+    "\\approx",
+    "\\frac{mgl}{I_3\\,\\omega}"
+   ],
+   "highlight": [
+    2
+   ],
+   "caption": "Circling rate: gravity's torque divided by spin momentum."
+  },
+  {
+   "kind": "compare",
+   "param": "w",
+   "values": [
+    8,
+    16
+   ],
+   "t_max": 20,
+   "speed": 2.5,
+   "caption": "Double the spin: circling is about half as fast."
+  },
+  {
+   "kind": "chart",
+   "caption": "Simulated circling rates follow the simple fast-spin rule."
+  },
+  {
+   "kind": "headline",
+   "text": "Gravity steers a spinning top sideways."
+  }
+ ]
+}

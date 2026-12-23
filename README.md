@@ -99,8 +99,9 @@ you need.
 | `video` | `video.mp4` | The same simulation in Manim, plus at most one more beat | 20–50 s |
 | `explainer` | `explainer.mp4` | Up to 8 Manim beats with captions, 30–90 s, opening with the simulation | ~30–60 s |
 
-`more` never calls the model. It re-runs the physics (under a second, and its
-checks must pass again) and renders the next level from the same plan, so a
+`more` never calls the model. It re-runs the physics (its checks must pass again;
+a solution that took over 2 seconds is kept in `runs/ask/.solved` and reused as
+long as the equations, values and code are the same) and renders the next level from the same plan, so a
 higher level cannot disagree with a lower one.
 
 ### Where the physics comes from
@@ -158,12 +159,18 @@ along the same random path gives the same motion. See
 
 **3D scenes** give positions as `[x, y, z]`, with a floor grid for depth and an
 optional camera angle; see
-[`magnetic_bottle.json`](examples/plans/magnetic_bottle.json). The view is
-orthographic and fixed, and items are drawn in list order, so nothing hides
+[`magnetic_bottle.json`](examples/plans/magnetic_bottle.json) and
+[`spinning_top.json`](examples/plans/spinning_top.json). `turn` swings the camera
+slowly round during the run, which shows depth. The view is orthographic, and items are drawn in list order, so nothing hides
 behind anything else.
 
+**Fields of force and flow** are `vectors`: a grid of arrows for an electric field,
+a wind or a current, which can follow the bodies that cause it. Longer means
+stronger, but lengths level off near a source so its neighbours stay readable. See
+[`electric_dipole.json`](examples/plans/electric_dipole.json). 2D scenes only.
+
 Scene items are particles (with trails), rods, springs, arrows, circles,
-turning disks, anchors, live text, swarms, curves (a string, a wave) and heatmaps (a
+turning disks, anchors, live text, swarms, grids of vectors, curves (a string, a wave) and heatmaps (a
 field as colour). Their positions are expressions of the
 simulated state, so the GIF (matplotlib) and the video and explainer (Manim)
 draw every frame from the same solved arrays.
@@ -199,7 +206,7 @@ the figure says how many; the comparison with theory is the drawn curve. See
 | `equation` | A LaTeX equation built term by term, with highlighted terms |
 | `value` | One computed number in large type, e.g. "Each swing keeps 53% of its angle" |
 | `plot` | Model series drawn over time, with marks at computed times |
-| `sim` | The scene playing: the simulated system moving, with a clock |
+| `sim` | The scene playing: the simulated system moving, with a clock. With `plot`, up to 3 series are drawn beside it on the same clock |
 | `compare` | The scene side by side for 2 or 3 values of a parameter, each solved and checked |
 | `chart` | The figure, when it is a sweep, phase portrait, histogram or field snapshot |
 | `rig` | The pendulum moving next to its own trace (pendulum model only) |

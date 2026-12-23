@@ -1,7 +1,7 @@
 """What the physical system looks like while it moves.
 
 A scene is a list of drawing items (particles, rods, springs, arrows, circles,
-turning disks, anchors, curves, heatmaps and live text) whose positions are expressions of the
+turning disks, anchors, curves, heatmaps, grids of vectors and live text) whose positions are expressions of the
 simulated series, the parameters and ``t``. :func:`evaluate` turns a scene and
 a result into plain arrays. :func:`animate` draws them with matplotlib (GIF or
 MP4), and the Manim ``sim`` beat draws the same arrays, so every frame of both
@@ -33,6 +33,7 @@ TYPES = {
     "heatmap": (),
     "floor": (),
     "swarm": (),
+    "vectors": (),
 }
 #: Okabe-Ito, colour-blind safe; light variants for dark backgrounds are in the Manim beat.
 COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D55E00",
@@ -43,7 +44,9 @@ MAPS = {"diverging": "RdBu_r", "sequential": "inferno"}
 #: Points per curve that has its own parameter s.
 CURVE_POINTS = 200
 #: Default viewpoint for three-dimensional scenes, in degrees.
-CAMERA = {"azimuth": 35.0, "elevation": 22.0}
+CAMERA = {"azimuth": 35.0, "elevation": 22.0, "turn": 0.0}
+#: Arrows in a grid of vectors: across its width by default, and in all at most.
+VECTOR_COUNT, MAX_VECTORS = 16, 900
 SIZES = {"s": 5, "m": 9, "l": 14}
 
 
@@ -70,7 +73,7 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
     camera = scene.get("camera") or {}
     if not isinstance(camera, dict) or not set(camera) <= set(CAMERA) or not all(
             isinstance(v, (int, float)) for v in camera.values()):
-        errors.append("scene.camera may give azimuth and elevation in degrees")
+        errors.append("scene.camera may give azimuth, elevation and turn in degrees")
     for i, item in enumerate(scene["items"]):
         where = f"scene.items[{i}]"
         kind = item.get("type") if isinstance(item, dict) else None
@@ -128,6 +131,10 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                 errors.append(f"{where}: map must be one of {sorted(MAPS)}")
             if "range" in item and not _interval(item["range"]):
                 errors.append(f"{where}.range must be [lo, hi] numbers")
+        if kind == "vectors":
+            _check_vectors(errors, where, item, names, solid)
+            for axis, text in zip("xy", item.get("vector") or ()):
+                need(f"{where}.vector.{axis}", text, {"X", "Y"})
         for key in ("radius", "angle", "scale"):
             if key in item:
                 need(f"{where}.{key}", item[key], own_body)
@@ -151,6 +158,71 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
     return errors
 
 
+def _check_vectors(errors: list[str], where: str, item: dict, names: set[str],
+                   solid: bool) -> None:
+    if solid:
+        errors.append(f"{where}: a 3D scene cannot draw a grid of vectors")
+    if not (isinstance(item.get("vector"), list) and len(item["vector"]) == 2):
+        errors.append(f"{where}.vector must be [vx, vy], expressions of X and Y")
+    if names & {"X", "Y"}:
+        errors.append(f"{where}: X and Y are the points of the grid, so nothing in the "
+                      "simulation may have those names")
+    count = item.get("count", VECTOR_COUNT)
+    if not (_interval(item.get("x")) and _interval(item.get("y"))):
+        errors.append(f"{where}: vectors need x: [lo, hi] and y: [lo, hi], the area they fill")
+    elif not isinstance(count, int) or count < 3 \
+            or len(_vector_grid(item["x"], item["y"], count)[0]) > MAX_VECTORS:
+        errors.append(f"{where}.count is the number of arrows across, from 3 up, with at most "
+                      f"{MAX_VECTORS} in all")
+    if "full" in item and not (isinstance(item["full"], (int, float)) and item["full"] > 0):
+        errors.append(f"{where}.full must be a positive number")
+
+
+def _vector_grid(x: list[float], y: list[float], count: int):
+    """Centres of the arrows, on square cells, and the width of a cell."""
+    cell = (x[1] - x[0]) / count
+    rows = max(1, int(round((y[1] - y[0]) / cell)))
+    across = x[0] + cell * (np.arange(count) + 0.5)
+    up = (y[0] + y[1]) / 2 + cell * (np.arange(rows) - (rows - 1) / 2)
+    xs, ys = np.meshgrid(across, up)
+    return xs.ravel(), ys.ravel(), cell
+
+
+def drawn_vectors(item: dict, arrays: dict[str, np.ndarray], i: int, t: np.ndarray, when: float):
+    """Tails and components of a grid of arrows at one time, in scene units.
+
+    Length grows with strength and levels off at one cell, so the arrows beside a
+    point charge do not hide the rest.
+    """
+    x, y, cell = _vector_grid(*item["extent"], item["count"])
+    v = np.array([sample(arrays[f"{i}.vx"], t, when), sample(arrays[f"{i}.vy"], t, when)])
+    strength = np.hypot(*v)
+    v = v * 0.95 * cell * np.tanh(strength / item["full"]) / np.maximum(strength, 1e-30)
+    return np.array([x, y]) - v / 2, v
+
+
+def share_scales(groups) -> None:
+    """Give the same item in several systems one scale: equal colours and equal arrow
+    lengths then mean equal values. ``groups`` holds each system's items."""
+    for items in zip(*groups):
+        if items[0]["type"] == "heatmap":
+            shared = [min(i["range"][0] for i in items), max(i["range"][1] for i in items)]
+            for item in items:
+                item["range"] = shared
+        if items[0]["type"] == "vectors":
+            full = max(i["full"] for i in items)
+            for item in items:
+                item["full"] = full
+
+
+def trail(item: dict, arrays: dict[str, np.ndarray], i: int, t: np.ndarray, when: float):
+    """Where a particle has been lately, as it looks from the camera at this moment."""
+    mask = (t >= when - item["trail"]) & (t <= when)
+    if "camera" in item:  # it turns, so the past must be projected afresh
+        return _Camera(item["camera"], when / t[-1])(*arrays[f"{i}.path"][mask].T)
+    return arrays[f"{i}.at_x"][mask], arrays[f"{i}.at_y"][mask]
+
+
 def is_3d(scene: dict) -> bool:
     """A scene is 3D when any item has a z."""
     return any(isinstance(item, dict) and (
@@ -162,14 +234,18 @@ def is_3d(scene: dict) -> bool:
 class _Camera:
     """Orthographic view: 3D points to the plane of the picture."""
 
-    def __init__(self, scene: dict):
-        look = CAMERA | (scene.get("camera") or {})
-        a, e = np.radians(look["azimuth"]), np.radians(look["elevation"])
+    def __init__(self, look: dict, progress: Any = 0.0):
+        """``progress`` through the run, 0 to 1, is how far a turning camera has got."""
+        look = CAMERA | look
+        a, e = np.radians(look["azimuth"] + look["turn"] * progress), np.radians(look["elevation"])
         self.right = (-np.sin(a), np.cos(a), 0.0)
         self.up = (-np.sin(e) * np.cos(a), -np.sin(e) * np.sin(a), np.cos(e))
 
     def __call__(self, x, y, z):
-        return tuple(d[0] * x + d[1] * y + d[2] * z for d in (self.right, self.up))
+        axes = (self.right, self.up)
+        if max(np.ndim(x), np.ndim(y), np.ndim(z)) == 2:  # (times, points)
+            axes = [[d[:, None] if np.ndim(d) else d for d in axis] for axis in axes]
+        return tuple(d[0] * x + d[1] * y + d[2] * z for d in axes)
 
 
 def _floor_path(size: float, lines: int = 8) -> tuple[np.ndarray, np.ndarray]:
@@ -204,7 +280,10 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
     Curves are (n, points) and heatmaps (n, ny, nx); ``space`` holds the solved fields.
     A 3D scene is projected here, so everything downstream draws in two dimensions.
     """
-    camera = _Camera(scene) if is_3d(scene) else None
+    look = scene.get("camera") or {}
+    turning = bool(look.get("turn"))
+    camera = (_Camera(look, env["t"] / env["t"][-1] if turning else 0.0) if is_3d(scene)
+              else None)
     arrays: dict[str, np.ndarray] = {}
 
     shared = env
@@ -236,6 +315,9 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
         for key in TYPES[kind]:
             point = [arr(text) for text in item[key]]
             if camera and kind != "text":
+                if turning and meta["trail"] > 0:
+                    arrays[f"{i}.path"] = np.stack(point, axis=1)
+                    meta["camera"] = look
                 point = camera(*point)
             arrays[f"{i}.{key}_x"], arrays[f"{i}.{key}_y"] = point
         if kind == "arrow":
@@ -274,6 +356,22 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
                          else [float(v.min()), max(float(v.max()), float(v.min()) + 1e-9)])],
                      "extent": [float(x[0]), float(x[-1])] + [
                          float(a) for a in (item["y"] if y is None else (y[0], y[-1]))]}
+        if kind == "vectors":
+            count = int(item.get("count", VECTOR_COUNT))
+            x, y, _ = _vector_grid(item["x"], item["y"], count)
+            columns = {k: (np.asarray(v)[:, None] if np.ndim(v) else v)
+                       for k, v in env.items()} | {"X": x[None, :], "Y": y[None, :]}
+            fn, used = compile_expr(list(item["vector"]), columns)
+            with np.errstate(all="ignore"):
+                parts = fn(*[columns[a] for a in used])
+            # On top of a charge the field is infinite: no arrow there.
+            v = np.array([np.broadcast_to(p, (n, len(x))) for p in parts], dtype=float)
+            v = np.where(np.isfinite(v).all(axis=0), v, 0.0)
+            arrays[f"{i}.vx"], arrays[f"{i}.vy"] = v.astype(np.float32)
+            strength = np.hypot(*v)
+            meta |= {"extent": [list(map(float, item["x"])), list(map(float, item["y"]))],
+                     "count": count, "full": float(item.get("full") or np.percentile(
+                         strength, 75) or strength.max() or 1.0)}
         if kind == "text":
             values = {k: np.broadcast_to(np.asarray(v, dtype=float), (n,)) for k, v in own.items()}
             fields = _fields(item["text"])
@@ -316,6 +414,15 @@ def bounds(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
         if item["type"] == "heatmap":
             xs.append(np.array(item["extent"][:2]))
             ys.append(np.array(item["extent"][2:]))
+        if item["type"] == "vectors":
+            xs.append(np.array(item["extent"][0]))
+            ys.append(np.array(item["extent"][1]))
+        if "camera" in item:  # an old trail swings round with the picture
+            path = arrays[f"{i}.path"]
+            for progress in np.linspace(0, 1, 13):
+                x, y = _Camera(item["camera"], progress)(*path[:1 + int(progress * len(path))].T)
+                xs.append(x)
+                ys.append(y)
         for key in TYPES[item["type"]]:
             if key == "vector":  # relative to "from", handled there
                 continue
@@ -385,11 +492,11 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
     for i, item in enumerate(meta["items"]):
         c, kind = item["color"], item["type"]
         if kind == "particle":
-            trail, = ax.plot([], [], color=c, alpha=0.35, lw=1.5)
+            path, = ax.plot([], [], color=c, alpha=0.35, lw=1.5)
             dot, = ax.plot([], [], "o", color=c, ms=item["size"], zorder=5)
             label = ax.text(0, 0, item["label"] or "", fontsize=10, color=c, zorder=6,
                             path_effects=outline)
-            artists.append((i, item, (trail, dot, label)))
+            artists.append((i, item, (path, dot, label)))
         elif kind in ("rod", "spring"):
             line, = ax.plot([], [], color="#444444" if kind == "rod" else c,
                             lw=2.5 if kind == "rod" else 1.6)
@@ -417,6 +524,11 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
             artists.append((i, item, (image,)))
             ax.set_xlim(x0, x1)
             ax.set_ylim(y0, y1)
+        elif kind == "vectors":
+            tails, v = drawn_vectors(item, arrays, i, t, 0.0)
+            arrows = ax.quiver(*tails, *v, color=c, angles="xy", scale_units="xy", scale=1,
+                               alpha=0.7, width=0.0028, headwidth=4.5, minlength=0.5, zorder=1)
+            artists.append((i, item, (arrows,)))
         elif kind == "text":
             txt = ax.text(0, 0, "", fontsize=11, color=c, zorder=6, path_effects=outline)
             artists.append((i, item, (txt,)))
@@ -431,15 +543,14 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
         for i, item, parts in artists:
             kind = item["type"]
             if kind == "particle":
-                trail, dot, label = parts
+                path, dot, label = parts
                 p = P(i, "at", when)
                 dot.set_data([p[0]], [p[1]])
                 side = 1 if i % 2 == 0 else -1  # alternate, so coincident labels don't overlap
                 label.set_position((p[0] + 0.02 * span, p[1] + side * 0.03 * span))
                 label.set_va("bottom" if side > 0 else "top")
                 if item["trail"] > 0:
-                    mask = (t >= when - item["trail"]) & (t <= when)
-                    trail.set_data(arrays[f"{i}.at_x"][mask], arrays[f"{i}.at_y"][mask])
+                    path.set_data(*trail(item, arrays, i, t, when))
             elif kind == "rod":
                 a, b = P(i, "from", when), P(i, "to", when)
                 parts[0].set_data([a[0], b[0]], [a[1], b[1]])
@@ -475,6 +586,10 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
                                   sample(arrays[f"{i}.y"], t, when))
             elif kind == "heatmap":
                 parts[0].set_data(sample(arrays[f"{i}.value"], t, when))
+            elif kind == "vectors":
+                tails, v = drawn_vectors(item, arrays, i, t, when)
+                parts[0].set_offsets(tails.T)
+                parts[0].set_UVC(*v)
             elif kind == "text":
                 p = P(i, "at", when)
                 k = int(np.clip(np.searchsorted(t, when), 0, len(t) - 1))
@@ -510,11 +625,7 @@ def animate_side_by_side(systems: list[tuple], out: Path, *, t_max: float | None
     views = np.array([meta["view"] for _, meta, _, _ in systems])
     view = [views[:, 0].min(), views[:, 1].max(), views[:, 2].min(), views[:, 3].max()]
     metas = [dict(meta, items=[dict(item) for item in meta["items"]]) for _, meta, _, _ in systems]
-    for items in zip(*(m["items"] for m in metas)):  # the same colours mean the same values
-        if items[0]["type"] == "heatmap":
-            shared = [min(i["range"][0] for i in items), max(i["range"][1] for i in items)]
-            for item in items:
-                item["range"] = shared
+    share_scales(m["items"] for m in metas)
     aspect = (view[1] - view[0]) / (view[3] - view[2])
     count = len(systems)
     rows, cols = (count, 1) if aspect > 1.8 else (1, count)  # flat scenes stack

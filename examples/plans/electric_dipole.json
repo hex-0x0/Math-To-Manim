@@ -1,0 +1,344 @@
+{
+ "title": "How an electric dipole twists in a uniform field",
+ "claim": "Equal and opposite forces don't push a dipole along, but they twist it towards the field.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "Rigid dipole turning in a uniform electric field",
+  "params": {
+   "q": {
+    "value": 1.0,
+    "unit": "",
+    "description": "size of each charge"
+   },
+   "d": {
+    "value": 1.0,
+    "unit": "",
+    "description": "separation of the charges"
+   },
+   "m": {
+    "value": 1.0,
+    "unit": "",
+    "description": "mass of each end"
+   },
+   "E": {
+    "value": 1.0,
+    "unit": "",
+    "description": "electric field strength, pointing right"
+   },
+   "theta0": {
+    "value": 2.0,
+    "unit": "rad",
+    "description": "release angle from the field direction"
+   }
+  },
+  "state": {
+   "theta": {
+    "initial": "theta0",
+    "label": "angle from field",
+    "unit": "rad"
+   },
+   "w": {
+    "initial": 0,
+    "label": "angular velocity",
+    "unit": ""
+   }
+  },
+  "equations": {
+   "theta": "w",
+   "w": "-q*d*E*sin(theta)/(m*d**2/2)"
+  },
+  "derived": {
+   "torque": {
+    "expr": "-q*d*E*sin(theta)",
+    "label": "torque",
+    "unit": ""
+   },
+   "K": {
+    "expr": "m*d**2*w**2/4",
+    "label": "kinetic energy",
+    "unit": ""
+   },
+   "U": {
+    "expr": "-q*d*E*cos(theta)",
+    "label": "potential energy",
+    "unit": ""
+   },
+   "Etot": {
+    "expr": "m*d**2*w**2/4 - q*d*E*cos(theta)",
+    "label": "total energy",
+    "unit": ""
+   }
+  },
+  "quantities": {
+   "theta0_deg": {
+    "expr": "theta0*180/pi",
+    "unit": "deg",
+    "description": "release angle in degrees"
+   },
+   "T_sim": {
+    "expr": "theta",
+    "reduce": "period",
+    "unit": "",
+    "description": "measured period of the swing"
+   },
+   "T_theory": {
+    "expr": "2*pi*sqrt(m*d**2/(2*q*d*E))/(((1+cos(theta0/2))/2+sqrt(cos(theta0/2)))/2)",
+    "unit": "",
+    "description": "period from theory, including the large swing"
+   },
+   "w_max": {
+    "expr": "w",
+    "reduce": "max",
+    "unit": "",
+    "description": "fastest turning rate, reached when aligned"
+   },
+   "w_theory": {
+    "expr": "sqrt(4*q*d*E*(1-cos(theta0))/(m*d**2))",
+    "unit": "",
+    "description": "fastest turning rate from energy conservation"
+   },
+   "torque_max": {
+    "expr": "q*d*E",
+    "unit": "",
+    "description": "largest possible torque pE, at right angles"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "energy is conserved",
+     "expr": "Etot",
+     "rtol": 1e-06
+    }
+   ],
+   "expect": [
+    {
+     "name": "period matches pendulum theory",
+     "value": "T_sim",
+     "equals": "T_theory",
+     "rtol": 0.01
+    },
+    {
+     "name": "top turning rate matches energy conservation",
+     "value": "w_max",
+     "equals": "w_theory",
+     "rtol": 0.01
+    }
+   ]
+  },
+  "t_end": 18,
+  "time_unit": ""
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "vectors",
+    "vector": [
+     "E",
+     "0"
+    ],
+    "x": [
+     -1.5,
+     1.5
+    ],
+    "y": [
+     -0.9,
+     0.9
+    ],
+    "count": 6,
+    "full": 4
+   },
+   {
+    "type": "circle",
+    "center": [
+     0,
+     0
+    ],
+    "radius": "d/2",
+    "dashed": true
+   },
+   {
+    "type": "rod",
+    "from": [
+     "-d*cos(theta)/2",
+     "-d*sin(theta)/2"
+    ],
+    "to": [
+     "d*cos(theta)/2",
+     "d*sin(theta)/2"
+    ]
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "d*cos(theta)/2",
+     "d*sin(theta)/2"
+    ],
+    "vector": [
+     "q*E",
+     0
+    ],
+    "scale": 0.3,
+    "color": "orange"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "-d*cos(theta)/2",
+     "-d*sin(theta)/2"
+    ],
+    "vector": [
+     "-q*E",
+     0
+    ],
+    "scale": 0.3,
+    "color": "orange"
+   },
+   {
+    "type": "particle",
+    "at": [
+     0,
+     0
+    ],
+    "color": "grey",
+    "size": "s"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "d*cos(theta)/2",
+     "d*sin(theta)/2"
+    ],
+    "color": "red",
+    "size": "l",
+    "label": "+q"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "-d*cos(theta)/2",
+     "-d*sin(theta)/2"
+    ],
+    "color": "blue",
+    "size": "l",
+    "label": "-q"
+   },
+   {
+    "type": "text",
+    "at": [
+     -1.7,
+     1.08
+    ],
+    "text": "angle {theta:.2f} rad"
+   }
+  ],
+  "view": [
+   -1.8,
+   1.8,
+   -1.2,
+   1.2
+  ]
+ },
+ "answer": {
+  "text": "The field pushes the positive charge along the field and the negative charge the opposite way. In a uniform field these forces are equal, so they don't move the centre. They act along different lines, though, so together they twist the dipole. The twist is strongest at right angles to the field and zero when lined up or exactly opposed. Released at {theta0_deg:.0f} degrees, it speeds up towards alignment, overshoots and swings back like a pendulum, with period {T_sim:.2f} (scaled time units). It settles along the field only if something removes energy, such as friction.",
+  "equation": "\\vec{\\tau}=\\vec{p}\\times\\vec{E},\\qquad |\\tau|=pE\\sin\\theta",
+  "numbers": [
+   "T_sim",
+   "w_max",
+   "torque_max",
+   "theta0_deg"
+  ]
+ },
+ "figure": {
+  "series": [
+   "theta"
+  ],
+  "t_max": 18,
+  "notes": [
+   "period = {T_sim:.2f}"
+  ],
+  "log": false
+ },
+ "gif": {
+  "t_max": 5.9,
+  "speed": 1.5
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 11.8,
+   "speed": 1.2,
+   "plot": [
+    "theta"
+   ],
+   "caption": "Opposite forces twist the dipole, and it overshoots alignment."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "How does a field twist a dipole?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 11.8,
+   "speed": 1.5,
+   "caption": "Plus is pushed with the field, minus against it."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\tau",
+    "=",
+    "p",
+    "E",
+    "\\sin\\theta"
+   ],
+   "highlight": [
+    4
+   ],
+   "caption": "Twist is greatest at right angles, zero when aligned."
+  },
+  {
+   "kind": "sim",
+   "t_max": 11.8,
+   "speed": 1.5,
+   "plot": [
+    "torque"
+   ],
+   "caption": "The torque always turns it back towards the field."
+  },
+  {
+   "kind": "plot",
+   "series": [
+    "K",
+    "U",
+    "Etot"
+   ],
+   "t_max": 11.8,
+   "caption": "Stored energy becomes motion, then returns. The total stays fixed.",
+   "duration": 7
+  },
+  {
+   "kind": "compare",
+   "param": "E",
+   "values": [
+    1,
+    4
+   ],
+   "t_max": 11.8,
+   "speed": 1.5,
+   "caption": "A stronger field twists harder, so the swing is quicker."
+  },
+  {
+   "kind": "value",
+   "text": "Fastest turning, when aligned: {w_max:.2f}",
+   "caption": "Momentum carries it past the field direction (scaled units)."
+  },
+  {
+   "kind": "headline",
+   "text": "Forces cancel, but their twist does not."
+  }
+ ]
+}

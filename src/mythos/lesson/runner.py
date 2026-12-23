@@ -50,6 +50,7 @@ OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
 SCENES = {"video": "Video", "explainer": "Explainer"}  # classes in SCENE_SOURCE
 MAX_COMPARED = 4  # systems side by side
 CHART_FILE = "chart.json"  # the figure's curves, for the chart beat
+SOLVED_DIR = ".solved"  # slow solutions, shared by every run
 SCENE_FILE = "lesson_scene.py"
 SCENE_SOURCE = '''from pathlib import Path
 from manim import Scene
@@ -345,8 +346,7 @@ class AskRunner:
         self._step(run_dir, manifest, "physics", started)
         return result, lesson, scene
 
-    @staticmethod
-    def _solve(plan: dict, metas: dict, stamp: Path | None = None):
+    def _solve(self, plan: dict, metas: dict, stamp: Path | None = None):
         """Run the plan's physics: ``(result, meta, scene)``, all None without any.
 
         Raises :class:`PhysicsCheckFailed` unless every check passes; ``stamp``
@@ -368,7 +368,8 @@ class AskRunner:
                 from phy.sim import run as run_sim
 
                 try:
-                    result = run_sim(SimSpec.from_dict(plan["sim"]))
+                    result = run_sim(SimSpec.from_dict(plan["sim"]),
+                                     keep=self.runs_dir / SOLVED_DIR)
                 except (ArithmeticError, TypeError, ValueError) as exc:
                     problem = f"the simulation could not run: {type(exc).__name__}: {exc}"
                     raise PhysicsCheckFailed(problem, [problem]) from exc

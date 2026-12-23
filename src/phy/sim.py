@@ -18,12 +18,16 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import os
 import re
 import time
+import zipfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import scipy
 import sympy as sp
 from scipy.integrate import solve_ivp
 
@@ -742,11 +746,62 @@ def theory(spec: SimSpec, name: str, changed: dict[str, float]) -> float | None:
     return known.get(name)
 
 
-def run(spec: SimSpec | dict, *, expect: bool = True) -> SimResult:
+#: A solution is kept on disk when it took longer than this to compute, in seconds.
+WORTH_KEEPING = 2.0
+MAX_KEPT = 20
+
+
+def _solution_key(spec: SimSpec) -> str:
+    """Changes with anything that could change the motion: the spec's physics, this
+    code, and the libraries. Not with quantities or checks, which always run."""
+    physics = [{k: v["value"] for k, v in spec.params.items()}, spec.state, spec.equations,
+               spec.fields, spec.grid, spec.swarm, spec.events, spec.t_end, spec.converge_until,
+               np.__version__, scipy.__version__, sp.__version__]
+    code = b"".join((Path(__file__).parent / name).read_bytes()
+                    for name in ("sim.py", "fields.py", "swarm.py"))
+    return hashlib.sha256(json.dumps(physics).encode() + code).hexdigest()[:24]
+
+
+def _load(file: Path, spec: SimSpec, params: dict[str, float]) -> tuple[_Solution, Check] | None:
+    try:
+        with np.load(file) as saved:
+            about = json.loads(str(saved["about"]))
+            values = {name: saved[f"space.{name}"] for name in about["space"]}
+            state = saved["state"]
+        file.touch()  # recently used ones are kept
+    except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile):
+        return None  # missing or damaged: solve it again
+    space = None
+    if spec.fields:
+        space = Space(Grid.build(spec.grid, False), values)
+    if spec.swarm:
+        space = Crowd(Swarm.build(spec.swarm, params, {*spec.state, *params, "t"}, compile_expr,
+                                  _initial), values)
+    return (_Solution(True, about["message"], state, space, about["events"]),
+            Check(**about["converges"]))
+
+
+def _keep(file: Path, solution: _Solution, converges: Check) -> None:
+    values = solution.space.values if solution.space else {}
+    about = {"message": solution.message, "events": [float(e) for e in solution.events],
+             "space": list(values), "converges": converges.to_dict()}
+    file.parent.mkdir(parents=True, exist_ok=True)
+    part = file.with_name(f"{file.stem}.{os.getpid()}.part")
+    with part.open("wb") as out:
+        np.savez(out, about=json.dumps(about), state=solution.state,
+                 **{f"space.{k}": v for k, v in values.items()})
+    part.replace(file)
+    kept = sorted(file.parent.glob("*.npz"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in kept[MAX_KEPT:]:
+        old.unlink(missing_ok=True)
+
+
+def run(spec: SimSpec | dict, *, expect: bool = True, keep: Path | None = None) -> SimResult:
     """Integrate the spec and run every check.
 
     ``expect=False`` leaves out the expect checks, for a parameter sweep: they
     may hold only at the spec's own values, and the sweep draws the theory anyway.
+    ``keep`` is a folder for slow solutions, so the same motion is solved only once.
     """
     if isinstance(spec, dict):
         spec = SimSpec.from_dict(spec)
@@ -755,14 +810,22 @@ def run(spec: SimSpec | dict, *, expect: bool = True) -> SimResult:
     t = np.linspace(0.0, spec.t_end, n)
     checks: list[Check] = []
 
-    fine = _integrate(spec, params, t, rtol=1e-6 if spec.swarm else 1e-10 if not spec.fields
+    file = Path(keep) / f"{_solution_key(spec)}.npz" if keep else None
+    saved = _load(file, spec, params) if file else None
+    started = time.thread_time()
+    fine = saved[0] if saved else _integrate(spec, params, t, rtol=1e-6 if spec.swarm else 1e-10 if not spec.fields
                       else 1e-6 if "y" in spec.grid else 1e-8)
     checks.append(Check("the solver reaches t_end with finite values", fine.ok,
                         fine.message if not fine.ok else f"{n} samples to t = {spec.t_end:g}"
-                        + (f", {len(fine.events)} events" if spec.events else "")))
+                        + (f", {len(fine.events)} events" if spec.events else "")
+                        + (" (saved solution)" if saved else "")))
     if not fine.ok:
         empty = {k: Series(np.full(n, np.nan), k) for k in spec.state}
         return SimResult(spec, params, t, empty, {}, checks)
+
+    converges = saved[1] if saved else _converges(spec, params, t, fine)
+    if file and not saved and time.thread_time() - started > WORTH_KEEPING:
+        _keep(file, fine, converges)
 
     base: dict[str, Any] = {"t": t} | params | dict(zip(spec.state, fine.state))
     env = dict(base)
@@ -779,7 +842,7 @@ def run(spec: SimSpec | dict, *, expect: bool = True) -> SimResult:
         else:
             env[name] = _evaluate(d["expr"], base, n)
         series[name] = Series(env[name], d.get("label", name), d.get("unit", ""))
-    checks.append(_converges(spec, params, t, fine))
+    checks.append(converges)
 
     quantities: dict[str, Quantity] = {}
     for name, q in spec.quantities.items():

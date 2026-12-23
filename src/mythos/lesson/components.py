@@ -9,6 +9,7 @@ reused and a failing beat is easy to find.
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
@@ -330,10 +331,6 @@ def rig(scene: Scene, cap: Captions, beat: dict, data, meta):
 _ON_DARK = {"#0072B2": "#4FA3E0", "#888888": "#A0A0A0", "#DDDDDD": INK}
 
 
-def _scene_arrays(data, i: int, key: str):
-    return data[f"scene.{i}.{key}"]
-
-
 #: Dark-centred version of the signed map, so "zero" is not a glaring white sheet.
 _MAPS_ON_DARK = {"diverging": "berlin", "sequential": "inferno"}
 
@@ -364,146 +361,207 @@ def _heatmap(item: dict, values: np.ndarray, t_all: np.ndarray, clock, m, scale:
     return image.add_updater(follow)
 
 
+# Manim copies every moving mobject on every frame, so a scene of labels, dashes and
+# arrow tips crawls. Everything below that moves is one flat shape, and each frame only
+# replaces its points.
+
+def _live(points, moving: bool = True, outline: bool = False, **style):
+    """One shape whose points come from calling ``points``, again on each frame if ``moving``."""
+    from manim import VMobject
+
+    shape = VMobject(**style).set_points(points())
+    if outline:  # readable over a heatmap
+        shape.set_stroke(BG, 4, background=True)
+    return shape.add_updater(lambda mob: mob.set_points(points())) if moving else shape
+
+
+def _edges(corners: np.ndarray) -> np.ndarray:
+    """Straight edges through ``corners`` (..., corner, 3) as Bezier points, a path for each
+    of the leading dimensions."""
+    a, b = corners[..., :-1, :], corners[..., 1:, :]
+    return np.stack([a, a + (b - a) / 3, a + 2 * (b - a) / 3, b], axis=-2).reshape(-1, 3)
+
+
+def _flat(mob) -> np.ndarray:
+    parts = [part.points for part in mob.get_family() if len(part.points)]
+    return np.concatenate(parts) if parts else np.empty((0, 3))
+
+
+def _arrows(tails: np.ndarray, vectors: np.ndarray, thick: float, head: float) -> np.ndarray:
+    """Points of many arrows; ``thick`` is half the shaft's width, ``head`` the tip's length."""
+    length = np.hypot(*vectors.T[:2])
+    seen = length > 0.02
+    tails, vectors, length = tails[seen], vectors[seen], length[seen]
+    zero = np.zeros(len(tails))
+    side = np.c_[-vectors[:, 1], vectors[:, 0], zero] / length[:, None]
+    neck = 1 - np.minimum(0.35, head / length)  # where the tip starts, as a share of the length
+    thick, wide = np.minimum(thick, 0.06 * length), 0.45 * (1 - neck) * length
+    # Corners as (share of the way along, offset to the side), once round the arrow.
+    corners = [(zero, thick), (neck, thick), (neck, wide), (zero + 1, zero), (neck, -wide),
+               (neck, -thick), (zero, -thick), (zero, thick)]
+    return _edges(np.stack([tails + s[:, None] * vectors + o[:, None] * side
+                            for s, o in corners], axis=1))
+
+
+@functools.lru_cache
+def _dashes() -> np.ndarray:
+    from manim import Circle, DashedVMobject
+
+    return _flat(DashedVMobject(Circle(radius=1), num_dashes=40))
+
+
+@functools.lru_cache(maxsize=None)
+def _letter(letter: str, size: int) -> tuple[np.ndarray, float]:
+    """A letter's points, on the baseline at 0, and how far the next one is from it."""
+    def left(mob):
+        return mob.get_left()[0]
+
+    first, last = Text("HH", font_size=size)
+    own = left(last) - left(first)
+    first, *middle, last = Text(f"H{letter}H", font_size=size)
+    corner = np.array([left(first) + own, first.get_bottom()[1], 0.0])
+    points = [_flat(mob) for mob in middle]
+    return (np.concatenate(points) - corner if points else np.empty((0, 3)),
+            left(last) - left(first) - own)
+
+
+def _write(text: str, size: int, at) -> np.ndarray:
+    """Points of ``text`` with its left edge, half way up, at ``at``. Changing a number this
+    way is far quicker than typesetting it again."""
+    high = _letter("H", size)[0][:, 1].max()
+    lines = text.split("\n")
+    parts = [np.empty((0, 3))]
+    for k, line in enumerate(lines):
+        x, y = 0.0, ((len(lines) - 1) / 2 - k) * 2.4 * high - high / 2
+        for letter in line:
+            points, advance = _letter(letter, size)
+            parts.append(points + [x, y, 0.0])
+            x += advance
+    return np.concatenate(parts) + at
+
+
 def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: float = 12.4,
             height: float = 6.0, view: list | None = None) -> list:
     """The scene's items as mobjects that follow ``clock``, fitted into one area."""
-    from manim import Arrow, Circle, VMobject
+    from manim import Circle
 
-    from phy.scene import TYPES, sample, spring_points
+    from phy.scene import TYPES, drawn_vectors, sample, spring_points, trail
 
     t_all = data["t"]
+    arrays = {k.removeprefix("scene."): v for k, v in data.items() if k.startswith("scene.")}
     x0, x1, y0, y1 = view or look["view"]
     scale = min(width / (x1 - x0), height / (y1 - y0))
     centre = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+    letters = 22 if width > 8 and height > 5 else 15  # lines spaced for a full screen
 
     def m(xy):
+        """Scene coordinates, one point or many, to places on the screen."""
         xy = (np.asarray(xy, dtype=float) - centre) * scale
-        return origin + np.array([xy[0], xy[1], 0.0])
+        return origin + np.concatenate([xy, np.zeros((*xy.shape[:-1], 1))], axis=-1)
 
-    def val(i, key):
-        return float(np.interp(clock.get_value(), t_all, _scene_arrays(data, i, key)))
+    def make(i, item) -> list:
+        kind, c = item["type"], _ON_DARK.get(item["color"], item["color"])
+        own = [v for k, v in arrays.items() if k.split(".")[0] == str(i)]
+        moving = any((v[1:] != v[:-1]).any() for v in own)
 
-    def P(i, key):
-        return np.array([val(i, f"{key}_x"), val(i, f"{key}_y")])
+        def P(key):
+            return np.array([np.interp(clock.get_value(), t_all, arrays[f"{i}.{key}_{axis}"])
+                             for axis in "xy"])
 
-    def colour(item):
-        return _ON_DARK.get(item["color"], item["color"])
+        def now(key):
+            return sample(arrays[f"{i}.{key}"], t_all, clock.get_value())
 
-    def make(i, item):
-        kind, c = item["type"], colour(item)
+        def line(points, stroke, **style):
+            return _live(points, moving, stroke_color=c, stroke_width=stroke, **style)
+
+        def filled(points, **style):
+            return _live(points, moving, stroke_width=0, fill_color=c, **{"fill_opacity": 1} | style)
+
         if kind == "heatmap":
-            return _heatmap(item, _scene_arrays(data, i, "value"), t_all, clock, m, scale)
+            return [_heatmap(item, arrays[f"{i}.value"], t_all, clock, m, scale)]
         if kind == "particle":
-            # Text is slow to build, so make the label once and only move copies of it.
-            tag = (Text(item["label"], font_size=20, color=c).set_stroke(BG, 4, background=True)
-                   if item.get("label") else None)
+            dot = Circle(radius=0.05 + 0.011 * item["size"]).points
 
-            def draw():
-                p = m(P(i, "at"))
-                parts = [Dot(p, radius=0.05 + 0.011 * item["size"], color=c)]
-                if item["trail"] > 0:
-                    now = clock.get_value()
-                    mask = (t_all >= now - item["trail"]) & (t_all <= now)
-                    xs = _scene_arrays(data, i, "at_x")[mask]
-                    ys = _scene_arrays(data, i, "at_y")[mask]
-                    step = max(1, len(xs) // 80)
-                    pts = [m((x, y)) for x, y in zip(xs[::step], ys[::step])] + [p]
-                    if len(pts) > 1:
-                        parts.insert(0, VMobject(stroke_color=c, stroke_width=3,
-                                                 stroke_opacity=0.45).set_points_as_corners(pts))
-                if tag is not None:
-                    # Alternate sides, so bodies that start together keep readable labels.
-                    side = UP + RIGHT if i % 2 == 0 else DOWN + RIGHT
-                    parts.append(tag.copy().next_to(p, side, buff=0.08))
-                return VGroup(*parts)
-        elif kind == "rod":
-            def draw():
-                return Line(m(P(i, "from")), m(P(i, "to")), color="#BBBBBB", stroke_width=4)
-        elif kind == "spring":
-            def draw():
-                xs, ys = spring_points(P(i, "from"), P(i, "to"),
-                                       width=0.025 * max(x1 - x0, y1 - y0))
-                return VMobject(stroke_color=c, stroke_width=3).set_points_as_corners(
-                    [m((x, y)) for x, y in zip(xs, ys)])
-        elif kind == "arrow":
-            def draw():
-                a, v = P(i, "from"), P(i, "vector")
-                if np.hypot(*v) * scale < 1e-3:
-                    return VGroup()
-                return Arrow(m(a), m(a + v), buff=0, color=c, stroke_width=5)
-        elif kind in ("circle", "disk"):
-            def draw():
-                ctr, r = m(P(i, "center")), abs(val(i, "radius")) * scale
-                ring = Circle(radius=max(r, 1e-3), color=c, stroke_width=3).move_to(ctr)
-                if item.get("dashed"):
-                    from manim import DashedVMobject
+            def path():
+                past = m(np.stack(trail(item, arrays, i, t_all, clock.get_value()), axis=-1))
+                return _edges(np.concatenate([past[::max(1, len(past) // 80)], [m(P("at"))]]))
 
-                    ring = DashedVMobject(ring, num_dashes=40)
-                parts = [ring]
-                if kind == "disk":
-                    ang = val(i, "angle")
-                    for k in range(6):
-                        a = ang + k * np.pi / 3
-                        parts.append(Line(ctr, ctr + r * np.array([np.cos(a), np.sin(a), 0]),
-                                          color=c, stroke_width=2, stroke_opacity=0.6))
-                return VGroup(*parts)
-        elif kind == "curve":
-            step = max(1, _scene_arrays(data, i, "x").shape[1] // 400)
+            parts = [filled(lambda: dot + m(P("at")))]
+            if item["trail"] > 0:
+                parts.insert(0, line(path, 3, stroke_opacity=0.45))
+            if item.get("label"):
+                # Alternate sides, so bodies that start together keep readable labels.
+                tag = _write(item["label"], letters - 2, 0.0)
+                low, high = tag[:, 1].min(), tag[:, 1].max()
+                aside = np.array([0.08, 0.08 - low if i % 2 == 0 else -0.08 - high, 0.0])
+                parts.append(filled(lambda: tag + aside + m(P("at")), outline=True))
+            return parts
+        if kind in ("rod", "spring"):
+            if kind == "rod":
+                c = "#BBBBBB"
+                return [line(lambda: _edges(m([P("from"), P("to")])), 4)]
+            wide = 0.025 * max(x1 - x0, y1 - y0)
+            return [line(lambda: _edges(m(np.stack(spring_points(P("from"), P("to"), width=wide),
+                                                   axis=-1))), 3)]
+        if kind == "arrow":
+            return [filled(lambda: _arrows(m([P("from")]), np.array([[*P("vector"), 0.0]]) * scale,
+                                           0.025, 0.28))]
+        if kind == "vectors":
+            def grid():
+                tails, v = drawn_vectors(item, arrays, i, t_all, clock.get_value())
+                return _arrows(m(tails.T), np.c_[v.T, np.zeros(v.shape[1])] * scale, 0.013, 0.13)
 
-            def draw():
-                now = clock.get_value()
-                xs = sample(_scene_arrays(data, i, "x"), t_all, now)[::step]
-                ys = sample(_scene_arrays(data, i, "y"), t_all, now)[::step]
-                return VMobject(stroke_color=c, stroke_width=1 if item.get("thin") else 4
-                                ).set_points_as_corners(
-                    [m((x, y)) for x, y in zip(xs, ys)])
-        elif kind == "swarm":
-            unit = Circle(radius=0.018 + 0.004 * item["size"]).points
+            return [filled(grid, fill_opacity=0.75)]
+        if kind in ("circle", "disk"):
+            ring = _dashes() if item.get("dashed") else Circle(radius=1).points
+            turns = np.arange(6) * np.pi / 3
 
-            def draw():
-                now = clock.get_value()
-                xs = sample(_scene_arrays(data, i, "x"), t_all, now)
-                ys = sample(_scene_arrays(data, i, "y"), t_all, now)
-                at = (np.c_[xs, ys] - centre) * scale
-                at = origin + np.c_[at, np.zeros(len(at))]
-                # One shape holding every dot: hundreds of separate ones are slow.
-                dots = VMobject(stroke_width=0, fill_color=c, fill_opacity=0.85)
-                return dots.set_points((at[:, None, :] + unit[None, :, :]).reshape(-1, 3))
-        elif kind == "anchor":
-            def draw():
-                p = m(P(i, "at"))
-                return Line(p + LEFT * 0.6, p + RIGHT * 0.6, color=MUTED, stroke_width=6)
-        else:  # text
-            strings = _scene_arrays(data, i, "text")
-            cache: dict[str, Text] = {}
+            def radius():
+                return abs(np.interp(clock.get_value(), t_all, arrays[f"{i}.radius"])) * scale
 
-            def draw():
-                k = int(np.clip(np.searchsorted(t_all, clock.get_value()), 0, len(t_all) - 1))
-                text = str(strings[k])
-                if text not in cache:
-                    cache[text] = Text(text, font_size=22, color=c).set_stroke(
-                        BG, 4, background=True)
-                return cache[text].copy().move_to(m(P(i, "at")), aligned_edge=LEFT)
-        assert kind in TYPES
-        return always_redraw(draw)
+            def spokes():
+                angles = turns + np.interp(clock.get_value(), t_all, arrays[f"{i}.angle"])
+                rim = np.c_[np.cos(angles), np.sin(angles), 0 * angles] * radius()
+                return _edges(m(P("center")) + np.stack([0 * rim, rim], axis=1))
 
-    return [make(i, item) for i, item in enumerate(look["items"])]
+            parts = [line(lambda: ring * radius() + m(P("center")), 3)]
+            return parts + ([line(spokes, 2, stroke_opacity=0.6)] if kind == "disk" else [])
+        if kind == "curve":
+            step = max(1, arrays[f"{i}.x"].shape[1] // 400)
+            return [line(lambda: _edges(m(np.stack([now("x"), now("y")], axis=-1)[::step])),
+                         1 if item.get("thin") else 4)]
+        if kind == "swarm":
+            dot = Circle(radius=0.018 + 0.004 * item["size"]).points
+            return [filled(lambda: (m(np.stack([now("x"), now("y")], axis=-1))[:, None, :]
+                                    + dot[None, :, :]).reshape(-1, 3), fill_opacity=0.85)]
+        if kind == "anchor":
+            c = MUTED
+            return [line(lambda: _edges(m(P("at")) + np.array([LEFT, RIGHT]) * 0.6), 6)]
+        assert kind == "text" and kind in TYPES
+
+        def words():
+            k = int(np.clip(np.searchsorted(t_all, clock.get_value()), 0, len(t_all) - 1))
+            return _write(str(arrays[f"{i}.text"][k]), letters, m(P("at")))
+
+        return [filled(words, outline=True)]
+
+    return [mob for i, item in enumerate(look["items"]) for mob in make(i, item)]
 
 
 def _play_systems(scene: Scene, cap: Captions, beat: dict, clock: ValueTracker, mobs: list,
                   t_end: float):
     """Run the clock over ``mobs``, with the time shown top right."""
-    from manim import DecimalNumber, Group
+    from manim import Group
 
     # Never play past the end of the simulation (the picture would just freeze).
     t_max = min(float(beat.get("t_max") or 10.0), t_end)
     speed = float(beat.get("speed", 1.0))
     run_time = float(beat.get("duration") or t_max / max(speed, 1e-9))
 
-    stamp = VGroup(Text("t =", font_size=22, color=MUTED),
-                   DecimalNumber(0, num_decimal_places=1, font_size=34, color=MUTED))  # matches Text 22
-    stamp.arrange(RIGHT, buff=0.12).to_corner(UP + RIGHT, buff=0.35)
-    stamp[1].add_updater(lambda d: d.set_value(clock.get_value()))
+    room = np.ptp(_write(f"t = {t_max:.1f}", 24, 0.0)[:, 0])
+    corner = np.array([config.frame_width / 2 - 0.35 - room, config.frame_height / 2 - 0.45, 0.0])
+    stamp = _live(lambda: _write(f"t = {clock.get_value():.1f}", 24, corner),
+                  stroke_width=0, fill_color=MUTED, fill_opacity=1)
     scene.play(*[FadeIn(mob) for mob in mobs], FadeIn(stamp), run_time=0.6)
     cap.set(beat.get("caption"))
     scene.play(clock.animate.set_value(t_max), run_time=run_time, rate_func=linear)
@@ -513,24 +571,64 @@ def _play_systems(scene: Scene, cap: Captions, beat: dict, clock: ValueTracker, 
     scene.play(FadeOut(Group(*mobs, stamp)), run_time=0.5)
 
 
+def _live_plot(keys: list[str], data, meta, clock: ValueTracker, t_max: float, middle,
+               width: float, height: float) -> list:
+    """A graph that grows with the clock, next to the system that makes it."""
+    t, *ys = _downsample(data["t"], *[data[k] for k in keys], upto=t_max)
+    group = _axes(t_max, min(float(y.min()) for y in ys), max(float(y.max()) for y in ys),
+                  _y_label(meta, keys), width, height, time_unit=meta.get("time_unit", "s"))
+    axes = group[0]
+    group.shift(middle - axes.get_center())
+    mobs = [group]
+    if len(keys) > 1:
+        names = _legend([(meta["series"][k]["label"], COLORS[n]) for n, k in enumerate(keys)])
+        mobs.append(names.next_to(axes, UP, buff=0.15).align_to(axes, RIGHT))
+
+    def follow(y, color):
+        points = np.array([axes.c2p(a, b) for a, b in zip(t, y)])
+
+        def tip():
+            now = min(clock.get_value(), float(t[-1]))
+            return now, axes.c2p(now, float(np.interp(now, t, y)))
+
+        def path():
+            now, end = tip()
+            return _edges(np.array([*points[t < now], end, end]))
+
+        dot = Dot(radius=0.07).points
+        return [_live(path, stroke_color=color, stroke_width=3),
+                _live(lambda: dot + tip()[1], stroke_width=0, fill_color=color, fill_opacity=1)]
+
+    return mobs + [mob for n, y in enumerate(ys) for mob in follow(y, COLORS[n])]
+
+
 def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
     """The simulated system moving: every frame is drawn from the solved arrays."""
-    clock = ValueTracker(0.0)
-    _play_systems(scene, cap, beat, clock, _system(meta["scene"], data, clock),
-                  float(data["t"][-1]))
+    clock, look, t_end = ValueTracker(0.0), meta["scene"], float(data["t"][-1])
+    if not beat.get("plot"):
+        mobs = _system(look, data, clock)
+    else:
+        x0, x1, y0, y1 = look["view"]
+        t_max = min(float(beat.get("t_max") or 10.0), t_end)
+        if (x1 - x0) / (y1 - y0) > 1.8:  # a flat scene gets the graph below it
+            mobs = _system(look, data, clock, UP * 1.75, 12.4, 3.2)
+            mobs += _live_plot(beat["plot"], data, meta, clock, t_max, DOWN * 1.45, 11.0, 1.7)
+        else:
+            mobs = _system(look, data, clock, LEFT * 3.4 + UP * 0.35, 6.6, 6.0)
+            mobs += _live_plot(beat["plot"], data, meta, clock, t_max, RIGHT * 3.6 + UP * 0.1,
+                               5.6, 3.8)
+    _play_systems(scene, cap, beat, clock, mobs, t_end)
 
 
 def compare(scene: Scene, cap: Captions, beat: dict, data, meta):
     """The system for several values of one parameter, on one clock and to one scale."""
+    from phy.scene import share_scales
+
     systems = json.loads(Path(beat["file"]).with_suffix(".json").read_text(encoding="utf-8"))
     arrays = dict(np.load(Path(beat["file"]).with_suffix(".npz")))
     views = np.array([s["scene"]["view"] for s in systems])
     view = [views[:, 0].min(), views[:, 1].max(), views[:, 2].min(), views[:, 3].max()]
-    for items in zip(*(s["scene"]["items"] for s in systems)):
-        if items[0]["type"] == "heatmap":  # the same colours mean the same values
-            shared = [min(i["range"][0] for i in items), max(i["range"][1] for i in items)]
-            for item in items:
-                item["range"] = shared
+    share_scales(s["scene"]["items"] for s in systems)
     clock, count = ValueTracker(0.0), len(systems)
     stacked = (view[1] - view[0]) / (view[3] - view[2]) > 1.8  # flat scenes go one above another
     width, height = (12.4, 5.7 / count) if stacked else (13.0 / count, 5.7)
