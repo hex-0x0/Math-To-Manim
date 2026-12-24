@@ -22,7 +22,7 @@ import os
 import re
 import time
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -860,7 +860,7 @@ def run(spec: SimSpec | dict, *, expect: bool = True, keep: Path | None = None) 
     bad = sorted(k for k, q in quantities.items() if not np.isfinite(q.value))
     checks.append(Check("every quantity is a finite number", not bad,
                         f"not finite: {bad} (e.g. a period from under two cycles, or an empty from/to window)"
-                        if bad else f"{len(quantities)} quantities"))
+                        if bad else f"{len(quantities)} quantities", kind="missing"))
     for inv in spec.invariants:
         values = _evaluate(inv["expr"], env, n)
         checks.append(conserved(inv.get("name") or f"{inv['expr']} is conserved", values,
@@ -871,10 +871,12 @@ def run(spec: SimSpec | dict, *, expect: bool = True, keep: Path | None = None) 
         expected = _scalar(ex["equals"], q_env)
         name = ex.get("name") or f"{ex['value']} matches {ex['equals']}"
         if not (np.isfinite(value) and np.isfinite(expected)):
-            checks.append(Check(name, False, f"got {value}, expected {expected}"))
+            checks.append(Check(name, False, f"got {value}, expected {expected}",
+                                kind="missing"))
         else:
             # An absolute tolerance is only for a theory value of zero.
             atol = float(ex.get("atol", 0.0)) if expected == 0 else 0.0
             checks.append(close(name, value, expected, rtol=float(ex.get("rtol", 0.02)),
                                 atol=atol))
+            checks[-1] = replace(checks[-1], kind="theory")
     return SimResult(spec, params, t, series, quantities, checks, space=fine.space)

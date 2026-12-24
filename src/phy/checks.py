@@ -17,6 +17,10 @@ class Check:
     name: str
     passed: bool
     detail: str
+    #: "accuracy" is about the solution itself. "theory" compares a measurement with a
+    #: formula, which may hold only for some values. "missing" is a number that this run
+    #: cannot give, like the period of something that does not repeat.
+    kind: str = "accuracy"
 
     def to_dict(self) -> dict:
         return asdict(self)

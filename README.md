@@ -57,7 +57,7 @@ claude /login
 You get the text, then a prompt that takes you as far as you want:
 
 ```
-[Enter = plot | gif | video | explainer | zeta=<value> | zeta=<a>,<b> to compare | describe a change | ask a question? | q]
+[Enter = plot | gif | video | explainer | zeta=<value> | zeta=<a>,<b> to compare | describe a change | ask a question? | explore | q]
 >
 ```
 
@@ -75,6 +75,7 @@ The same steps as single commands, for scripts or for picking up a run later:
 .venv/bin/m2m change zeta=0.05,0.3   # compare 2 to 4 values side by side, no model call
 .venv/bin/m2m change "make the barrier twice as wide"   # revise it, one model call
 .venv/bin/m2m follow "What if it is twice as heavy?"    # a follow-up question, one model call
+.venv/bin/m2m explore --open         # an interactive page with sliders, no model call
 .venv/bin/m2m runs                   # list your runs
 ```
 
@@ -87,6 +88,21 @@ A **follow-up** is answered in text from the same run. It can measure something 
 other values and compare before and after. Those numbers are computed and checked
 like the rest. Answers are added to `followups.md`, and the run itself does not
 change. If the run cannot answer, you get a command to try instead.
+
+**`explore`** writes `explore.html` into the run and `--open` opens it in your browser.
+Play, pause and scrub the system, move a slider to change a parameter, and watch the
+numbers and a graph follow. Grey in the graph is the run's own values.
+
+- The page solves nothing itself. Python solves every slider position first (9 values
+  each for up to 3 parameters), so expect a few seconds, or up to about a minute for
+  field lines, 2D fields and gases. After 45 s it stops and offers the values it has.
+- `m2m explore k=1..5` or `m2m explore k=1,2,5 m=1..3` picks the sliders yourself.
+  One parameter changes at a time.
+- A value whose solution fails an accuracy check is left out, and the page says so. If
+  only a formula stops matching, such as a small-angle period at a large angle, the
+  motion is shown with a note.
+- It is one file that works offline, 0.1 to 12 MB. The run's own pictures and
+  videos show up in it while they sit in the same folder.
 
 Any other `change` makes a new run and leaves the first one alone. With new values, every number is
 recomputed and the checks run again; the wording stays, and `answer.md` says
@@ -252,6 +268,7 @@ runs/ask/<timestamp>-<slug>/
   lesson_scene.py   the fixed Manim template
   compare-*.png/gif comparisons, if you asked for any
   followups.md      follow-up questions and answers, if you asked any
+  explore.html      the interactive page, if you asked for it
   chart.json        the figure's curves, if it is not a curve over time
   manifest.json     timings, outputs, skipped levels and status
 ```

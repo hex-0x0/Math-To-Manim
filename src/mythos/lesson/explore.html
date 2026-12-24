@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>@@TITLE@@</title>
+<style>
+  :root { color-scheme: dark; --bg: #111; --ink: #f2f2f2; --muted: #a6a6a6; --line: #333;
+          --accent: #e69f00; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 60px; }
+  h1 { font-size: 26px; line-height: 1.25; margin: 0; text-wrap: balance; }
+  h2 { font-size: 18px; margin: 36px 0 8px; }
+  h3 { font-size: 16px; margin: 18px 0 2px; }
+  p { margin: 6px 0; max-width: 72ch; }
+  .muted { color: var(--muted); }
+  .stage { display: grid; grid-template-columns: minmax(0, 2.1fr) minmax(280px, 1fr);
+           gap: 24px; margin-top: 18px; }
+  .stage > div { min-width: 0; }
+  canvas { display: block; width: 100%; }
+  #scene { border: 1px solid var(--line); border-radius: 6px; }
+  .row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+  .row { flex-wrap: wrap; }
+  .row input[type=range] { flex: 1; min-width: 60px; }
+  input[type=range] { accent-color: var(--accent); height: 24px; }
+  button, select { font: inherit; color: var(--ink); background: #222;
+                   border: 1px solid #555; border-radius: 6px; padding: 6px 12px; }
+  select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+  button { min-width: 84px; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #differs { border-left: 3px solid var(--accent); padding-left: 10px; font-size: 15px; }
+  #clock, td.value { font-variant-numeric: tabular-nums; }
+  #clock { min-width: 92px; text-align: right; }
+  .slider { margin-bottom: 14px; }
+  .slider label { display: flex; justify-content: space-between; gap: 12px; }
+  .slider output { color: var(--accent); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .slider input { width: 100%; display: block; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; }
+  td { padding: 6px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td.value { text-align: right; white-space: nowrap; padding-left: 14px; }
+  td.changed { color: var(--accent); }
+  figure { margin: 12px 0; }
+  figure img, figure video { max-width: min(100%, 860px); border-radius: 6px; }
+  svg { max-width: 100%; height: auto; display: block; margin: 12px 0; }
+  @media (max-width: 860px) { .stage { grid-template-columns: minmax(0, 1fr); } }
+</style>
+</head>
+<body>
+<main>
+  <h1>@@TITLE@@</h1>
+  <p class="muted">@@QUESTION@@</p>
+  <div class="stage">
+    <div>
+      <canvas id="scene" role="img" aria-label="The simulated system"></canvas>
+      <div class="row">
+        <button id="play">Pause</button>
+        <input id="time" type="range" min="0" max="1000" step="1" value="0" aria-label="Time">
+        <span id="clock"></span>
+        <select id="rate" aria-label="Playback speed">
+          <option value="0.25">¼×</option><option value="0.5">½×</option>
+          <option value="1" selected>1×</option><option value="2">2×</option>
+        </select>
+      </div>
+      <div class="row"><select id="series" aria-label="What the graph shows"></select>
+        <span id="key" class="muted"></span></div>
+      <canvas id="graph" role="img" aria-label="Graph over time"></canvas>
+    </div>
+    <div>
+      <div id="sliders"></div>
+      <p id="differs" hidden></p>
+      <p id="held" class="muted"></p>
+      <table id="numbers"></table>
+      <p id="missing" class="muted" hidden>– : not defined for these values, or not measurable in this run.</p>
+    </div>
+  </div>
+  <section>
+    <h2>Answer</h2>
+    <p>@@ANSWER@@</p>
+    <p id="wording" class="muted" hidden>The answer was written for the run's own values.</p>
+    @@EQUATION@@
+    <p class="muted">@@NOTE@@</p>
+  </section>
+  @@FOLLOWUPS@@
+  @@MEDIA@@
+</main>
+<script>
+"use strict";
+const D = @@DATA@@;
+const $ = id => document.getElementById(id);
+const INK = "#f2f2f2", MUTED = "#a6a6a6", ACCENT = "#e69f00", BG = "#111111", BLUE = "#56b4e9";
+
+// ---- arrays ------------------------------------------------------------------------
+function unpack(a) {
+  if (a.values) return a;
+  const raw = Uint8Array.from(atob(a.data), c => c.charCodeAt(0));
+  a.values = a.bits === 8 ? raw : new Uint16Array(raw.buffer);
+  a.scale = (a.hi - a.lo) / (a.bits === 8 ? 255 : 65535);
+  a.width = a.shape.slice(1).reduce((p, n) => p * n, 1);
+  delete a.data;
+  return a;
+}
+// One moment of an array; `u` is how far through the run, 0 to 1. `whole` takes the
+// nearest moment, for things that jump.
+function at(a, u, whole) {
+  unpack(a);
+  const place = Math.min(Math.max(u, 0), 1) * (a.shape[0] - 1);
+  const k = whole ? Math.round(place) : Math.floor(place), w = whole ? 0 : place - k;
+  const n = a.width, v = a.values, out = new Float64Array(n);
+  const next = Math.min(k + 1, a.shape[0] - 1);
+  for (let i = 0; i < n; i++)
+    out[i] = a.lo + a.scale * (v[k * n + i] * (1 - w) + v[next * n + i] * w);
+  return out;
+}
+
+// ---- drawing the system ------------------------------------------------------------
+const [X0, X1, Y0, Y1] = D.view;
+const zoom = Math.min(D.width / (X1 - X0), D.height / (Y1 - Y0));
+const tall = Math.min(D.height, Math.max(200, (Y1 - Y0) * zoom));
+const px = x => D.width / 2 + (x - (X0 + X1) / 2) * zoom;
+const py = y => tall / 2 - (y - (Y0 + Y1) / 2) * zoom;
+
+function fit(canvas, width, height) {
+  const ratio = canvas.clientWidth / width * (window.devicePixelRatio || 1);
+  const w = Math.round(width * ratio), h = Math.round(height * ratio);
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w; canvas.height = h;
+    canvas.style.aspectRatio = width + " / " + height;
+  }
+  const c = canvas.getContext("2d");
+  c.setTransform(ratio, 0, 0, ratio, 0, 0);
+  return c;
+}
+function trace(c, p, from, count) {
+  for (let k = 0; k < count; k++) {
+    const x = px(p[from + 2 * k]), y = py(p[from + 2 * k + 1]);
+    k ? c.lineTo(x, y) : c.moveTo(x, y);
+  }
+}
+function smooth(c, p, from, count) {  // through the midpoints, rounding the corners
+  const X = k => px(p[from + 2 * k]), Y = k => py(p[from + 2 * k + 1]);
+  c.moveTo(X(0), Y(0));
+  for (let k = 1; k < count - 1; k++)
+    c.quadraticCurveTo(X(k), Y(k), (X(k) + X(k + 1)) / 2, (Y(k) + Y(k + 1)) / 2);
+  c.lineTo(X(count - 1), Y(count - 1));
+}
+function arrow(c, x, y, dx, dy, width, head) {
+  const length = Math.hypot(dx, dy);
+  if (length < 1) return;
+  head = Math.min(head, 0.4 * length);
+  const a = dx / length, b = dy / length, nx = x + dx - a * head, ny = y + dy - b * head;
+  c.lineWidth = Math.min(width, 0.12 * length + 0.4);
+  c.beginPath(); c.moveTo(x, y); c.lineTo(nx, ny); c.stroke();
+  c.beginPath(); c.moveTo(x + dx, y + dy);
+  c.lineTo(nx - b * head * 0.45, ny + a * head * 0.45);
+  c.lineTo(nx + b * head * 0.45, ny - a * head * 0.45); c.fill();
+}
+// Letters grow on a narrow screen, where the whole drawing is scaled down.
+const grow = () => Math.max(1, Math.min(2.2, 640 / ($("scene").clientWidth || 640)));
+function words(c, text, x, y, align) {
+  const lines = text.split("\n"), step = 1.3 * D.letter * grow();
+  c.textAlign = align; c.textBaseline = "middle";
+  c.lineWidth = 4; c.lineJoin = "round"; c.strokeStyle = BG;
+  lines.forEach((line, k) => {
+    const dy = (k - (lines.length - 1) / 2) * step;
+    c.strokeText(line, x, y + dy); c.fillText(line, x, y + dy);
+  });
+}
+function coil(a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy) || 1e-9;
+  const wide = Math.min(0.025 * Math.max(X1 - X0, Y1 - Y0), 0.4 * length), out = [];
+  for (let k = 0; k < 19; k++) {
+    const s = k / 18, off = k < 2 || k > 16 ? 0 : (k % 2 ? -wide : wide);
+    out.push(a[0] + s * dx - off * dy / length, a[1] + s * dy + off * dx / length);
+  }
+  return out;
+}
+const DRAW = {
+  heatmap(c, m, u) {
+    const [, rows, cols] = unpack(m.value).shape, v = at(m.value, u);
+    if (!m.image) { m.image = document.createElement("canvas"); m.image.width = cols; m.image.height = rows; }
+    const ic = m.image.getContext("2d"), pixels = ic.createImageData(cols, rows);
+    const [lo, hi] = m.range;
+    for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+      const shade = m.colors[Math.max(0, Math.min(255, Math.round((v[r * cols + k] - lo) / (hi - lo) * 255)))];
+      const i = 4 * ((rows - 1 - r) * cols + k);  // picture rows run downwards
+      pixels.data.set([shade[0], shade[1], shade[2], 255], i);
+    }
+    ic.putImageData(pixels, 0, 0);
+    const [a, b, s, t] = m.extent;
+    c.drawImage(m.image, px(a), py(t), (b - a) * zoom, (t - s) * zoom);
+  },
+  particle(c, m, u) {
+    const [x, y] = at(m.at, u);
+    if (m.trail > 0) {
+      const first = Math.max(0, u - m.trail / D.tMax), steps = 160, p = [];
+      const eye = m.camera && at(m.camera, u);
+      for (let k = 0; k <= steps; k++) {
+        const s = first + (u - first) * k / steps;
+        if (!eye) { p.push(...at(m.at, s)); continue; }
+        const q = at(m.path, s);
+        for (const d of [0, 3]) p.push(eye[d] * q[0] + eye[d + 1] * q[1] + eye[d + 2] * q[2]);
+      }
+      c.globalAlpha = 0.45; c.lineWidth = 2;
+      c.beginPath(); trace(c, p, 0, steps + 1); c.stroke(); c.globalAlpha = 1;
+    }
+    c.beginPath(); c.arc(px(x), py(y), 0.75 * m.size, 0, 7); c.fill();
+    if (m.label) {
+      const [dx, dy] = at(m.offset, u);
+      words(c, m.label, px(x) + dx * grow(), py(y) - dy * grow(), "center");
+    }
+  },
+  rod(c, m, u) {
+    c.strokeStyle = "#bbbbbb"; c.lineWidth = 3;
+    c.beginPath(); trace(c, [...at(m.from, u), ...at(m.to, u)], 0, 2); c.stroke();
+  },
+  spring(c, m, u) {
+    c.lineWidth = 2; c.beginPath(); trace(c, coil(at(m.from, u), at(m.to, u)), 0, 19); c.stroke();
+  },
+  arrow(c, m, u) {
+    const [x, y] = at(m.from, u), [dx, dy] = at(m.vector, u);
+    arrow(c, px(x), py(y), dx * zoom, -dy * zoom, 3.5, 14);
+  },
+  vectors(c, m, u) {
+    const v = at(m.arrows, u);
+    c.globalAlpha = 0.75;
+    for (let k = 0; k < v.length; k += 4)
+      arrow(c, px(v[k]), py(v[k + 1]), v[k + 2] * zoom, -v[k + 3] * zoom, 1.6, 7);
+    c.globalAlpha = 1;
+  },
+  lines(c, m, u) {
+    const [, count, points] = unpack(m.points).shape, p = at(m.points, u, true), h = at(m.heads, u, true);
+    c.globalAlpha = 0.8; c.lineWidth = 1.3; c.beginPath();
+    for (let k = 0; k < count; k++) smooth(c, p, 2 * k * points, points);
+    c.stroke();
+    for (let k = 0; k < count; k++) {
+      const [x, y, dx, dy] = h.slice(4 * k, 4 * k + 4);
+      if (Math.hypot(dx, dy) > 0.5) arrow(c, px(x) - 9 * dx, py(y) + 9 * dy, 18 * dx, -18 * dy, 0.5, 9);
+    }
+    c.globalAlpha = 1;
+  },
+  circle(c, m, u) {
+    const [x, y] = at(m.center, u), r = Math.abs(at(m.radius, u)[0]) * zoom;
+    c.lineWidth = 2; c.setLineDash(m.dashed ? [7, 6] : []);
+    c.beginPath(); c.arc(px(x), py(y), r, 0, 2 * Math.PI); c.stroke(); c.setLineDash([]);
+  },
+  disk(c, m, u) {
+    DRAW.circle(c, m, u);
+    const [x, y] = at(m.center, u), r = at(m.radius, u)[0] * zoom, turn = at(m.angle, u)[0];
+    c.globalAlpha = 0.6; c.lineWidth = 1.2; c.beginPath();
+    for (let k = 0; k < 6; k++) {
+      c.moveTo(px(x), py(y));
+      c.lineTo(px(x) + r * Math.cos(turn + k * Math.PI / 3), py(y) - r * Math.sin(turn + k * Math.PI / 3));
+    }
+    c.stroke(); c.globalAlpha = 1;
+  },
+  anchor(c, m, u) {
+    const [x, y] = at(m.at, u);
+    c.strokeStyle = MUTED; c.lineWidth = 5;
+    c.beginPath(); c.moveTo(px(x) - 36, py(y)); c.lineTo(px(x) + 36, py(y)); c.stroke();
+  },
+  curve(c, m, u) {
+    c.lineWidth = m.thin ? 0.8 : 2.6; c.setLineDash(m.dashed ? [8, 6] : []);
+    c.beginPath(); trace(c, at(m.points, u), 0, unpack(m.points).shape[1]); c.stroke(); c.setLineDash([]);
+  },
+  swarm(c, m, u) {
+    const p = at(m.points, u), r = 0.28 * m.size + 0.8;
+    c.globalAlpha = 0.85; c.beginPath();
+    for (let k = 0; k < p.length; k += 2) {
+      c.moveTo(px(p[k]) + r, py(p[k + 1])); c.arc(px(p[k]), py(p[k + 1]), r, 0, 7);
+    }
+    c.fill(); c.globalAlpha = 1;
+  },
+  text(c, m, u) {
+    const [x, y] = at(m.at, u), text = m.text[Math.round(u * (m.text.length - 1))];
+    words(c, text, px(x), py(y), "left");
+  },
+};
+function drawScene(system, u) {
+  const c = fit($("scene"), D.width, tall);
+  c.fillStyle = BG; c.fillRect(0, 0, D.width, tall);
+  c.font = D.letter * grow() + "px system-ui, sans-serif";
+  for (const m of system.items) { c.strokeStyle = c.fillStyle = m.color; DRAW[m.type](c, m, u); }
+}
+
+// ---- the graph ---------------------------------------------------------------------
+function extremes(name, system) {  // over this system and the run's own, drawn together
+  const both = [system.series[name], D.systems[0].series[name]];
+  let lo = Math.min(...both.map(a => a.lo)), hi = Math.max(...both.map(a => a.hi));
+  if (hi - lo < 1e-12) { lo -= 1; hi += 1; }
+  return [lo, hi];
+}
+function ticks(lo, hi) {
+  const raw = (hi - lo) / 4, size = 10 ** Math.floor(Math.log10(raw));
+  const step = size * [1, 2, 5, 10].find(m => size * m >= raw), out = [];
+  for (let k = Math.ceil(lo / step - 1e-9); k * step <= hi + 1e-9 * step; k++) out.push(k * step);
+  return out;
+}
+const short = v => Math.abs(v) < 1e-12 ? "0" : String(Number(v.toPrecision(3)));
+function drawGraph(system, u) {
+  const W = Math.max(280, $("graph").clientWidth || 900), H = 210, L = 60, R = 10, T = 10, B = 40;
+  const c = fit($("graph"), W, H), name = $("series").value;
+  c.fillStyle = BG; c.fillRect(0, 0, W, H);
+  if (!name) return;
+  const [lo, hi] = extremes(name, system);
+  const gx = s => L + s * (W - L - R), gy = v => H - B - (v - lo) / (hi - lo) * (H - B - T);
+  c.font = "14px system-ui, sans-serif"; c.lineWidth = 1; c.fillStyle = MUTED;
+  c.textAlign = "right"; c.textBaseline = "middle"; c.strokeStyle = "#2c2c2c";
+  for (const v of ticks(lo, hi)) {
+    c.beginPath(); c.moveTo(L, gy(v)); c.lineTo(W - R, gy(v)); c.stroke(); c.fillText(short(v), L - 6, gy(v));
+  }
+  c.textAlign = "center"; c.textBaseline = "top";
+  for (const v of ticks(0, D.tMax)) c.fillText(short(v), Math.min(gx(v / D.tMax), W - 12), H - B + 6);
+  c.fillText(D.timeUnit ? `time (${raise(D.timeUnit)})` : "time", (L + W - R) / 2, H - 18);
+  const curve = (s, upto, color, width) => {
+    const a = unpack(s.series[name]), n = a.shape[0], last = n > 1 ? upto * (n - 1) : 0;
+    c.strokeStyle = color; c.lineWidth = width; c.beginPath(); c.moveTo(gx(0), gy(at(a, 0)[0]));
+    for (let k = 1; k <= last; k++) c.lineTo(gx(k / (n - 1)), gy(a.lo + a.scale * a.values[k]));
+    c.lineTo(gx(upto), gy(at(a, upto)[0])); c.stroke();
+  };
+  if (system !== D.systems[0]) curve(D.systems[0], 1, "#6d6d6d", 1.2);
+  curve(system, 1, "#2f5f7c", 1.4);
+  curve(system, u, BLUE, 2.2);
+  c.fillStyle = BLUE; c.beginPath(); c.arc(gx(u), gy(at(system.series[name], u)[0]), 4, 0, 7); c.fill();
+}
+
+// ---- controls ----------------------------------------------------------------------
+let now = 0, playing = !matchMedia("(prefers-reduced-motion: reduce)").matches, system = D.systems[0], before = null;
+const UP = { "-": "⁻", 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹" };
+const raise = u => u.replace(/\^(-?\d+)/g, (_, n) => [...n].map(d => UP[d]).join(""));
+const unit = u => u && u !== "1" && u !== "dimensionless" ? " " + raise(u).replace(/^1\//, "per ") : "";
+const number = v => Number.isFinite(v) ? String(Number(v.toPrecision(4))) : "–";
+
+function draw() {
+  const u = now / D.tMax;
+  drawScene(system, u); drawGraph(system, u);
+  $("time").value = Math.round(1000 * u);
+  $("clock").textContent = `t = ${now.toFixed(D.tMax < 2 ? 2 : 1)}${unit(D.timeUnit)}`;
+}
+function frame(stamp) {
+  if (playing) {
+    const passed = before === null ? 0 : Math.min(0.1, (stamp - before) / 1000);
+    now += passed * D.speed * Number($("rate").value);
+    if (now > D.tMax) now = 0;
+    draw();
+  }
+  before = stamp;
+  requestAnimationFrame(frame);
+}
+function play(on) { playing = on; $("play").textContent = on ? "Pause" : "Play"; }
+
+function choose(slider, k) {
+  // One parameter at a time differs from the run: the others go back.
+  for (const s of D.sliders) {
+    const own = s.systems.indexOf(0);
+    s.input.value = s === slider ? k : own;
+    s.output.textContent = number(s.values[s.input.value]) + unit(s.unit);
+  }
+  system = D.systems[slider ? slider.systems[k] : 0];
+  const own = system === D.systems[0];
+  $("wording").hidden = own;
+  $("missing").hidden = !Object.values(system.values).includes(null);
+  $("differs").hidden = !system.differs.length;
+  $("differs").textContent = "No longer true for these values: " + system.differs.join("; ")
+    + ". The motion itself is still solved accurately.";
+  $("key").textContent = own ? "" : "Grey: the run's own values.";
+  $("numbers").replaceChildren(...D.quantities.map(q => {
+    const row = document.createElement("tr"), about = row.insertCell(), value = row.insertCell();
+    about.textContent = q.about; value.className = "value";
+    const v = system.values[q.name];
+    value.textContent = number(v) + (v === null ? "" : unit(q.unit));
+    if (number(system.values[q.name]) !== number(D.systems[0].values[q.name])) value.classList.add("changed");
+    return row;
+  }));
+  draw();
+}
+for (const s of D.sliders) {
+  const box = document.createElement("div"), label = document.createElement("label");
+  const name = document.createElement("span");
+  s.input = document.createElement("input"); s.output = document.createElement("output");
+  box.className = "slider"; name.textContent = s.about; s.input.id = "p-" + s.name; label.htmlFor = s.input.id;
+  Object.assign(s.input, { type: "range", min: 0, max: s.values.length - 1, step: 1 });
+  s.input.addEventListener("input", () => choose(s, Number(s.input.value)));
+  label.append(name, s.output); box.append(label, s.input); $("sliders").append(box);
+}
+const gone = D.sliders.filter(s => s.leftOut.length)
+  .map(s => `${s.about}: ${s.leftOut.map(number).join(", ")}`);
+$("held").textContent = [
+  D.sliders.length > 1 ? "Moving one slider puts the others back." : "",
+  gone.length ? `Left out because a check failed: ${gone.join("; ")}.` : "",
+  D.stopped ? "Some values are missing: this system is slow to solve." : ""].filter(Boolean).join(" ");
+for (const [name, s] of Object.entries(D.series))
+  $("series").append(new Option(s.label + (unit(s.unit) && ` (${raise(s.unit)})`), name, name === D.first, name === D.first));
+if (!D.first) $("series").parentElement.hidden = $("graph").hidden = true;
+$("series").addEventListener("change", draw);
+$("play").addEventListener("click", () => play(!playing));
+$("time").addEventListener("input", () => { play(false); now = $("time").value / 1000 * D.tMax; draw(); });
+addEventListener("keydown", e => {
+  if (e.key === " " && !["BUTTON", "SELECT"].includes(e.target.tagName)) { e.preventDefault(); play(!playing); }
+});
+addEventListener("resize", draw);
+play(playing); choose(null, 0); requestAnimationFrame(frame);
+</script>
+</body>
+</html>

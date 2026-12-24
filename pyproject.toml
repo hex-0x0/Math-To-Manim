@@ -54,7 +54,7 @@ Upstream = "https://github.com/HarleyCoops/Math-To-Manim"
 where = ["src"]
 
 [tool.setuptools.package-data]
-mythos = ["agents/*.md"]
+mythos = ["agents/*.md", "lesson/*.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

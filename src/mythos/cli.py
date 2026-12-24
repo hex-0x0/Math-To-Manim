@@ -182,6 +182,25 @@ def _apply_change(runner, run_dir, words: list[str], **options):
     return None
 
 
+def _parse_sweep(words: list[str]) -> dict[str, list[float]]:
+    """``k=1..5`` is nine values from 1 to 5; ``k=1,2,5`` is those values."""
+    from mythos.lesson.explore import VALUES
+
+    swept = {}
+    for word in " ".join(words).split():
+        match = _ASSIGN.fullmatch(word)
+        try:
+            if ".." in match[2]:
+                lo, hi = map(float, match[2].split(".."))
+                swept[match[1]] = [float(f"{lo + (hi - lo) * k / (VALUES - 1):.3g}")
+                                   for k in range(VALUES)]
+            else:
+                swept[match[1]] = [float(v) for v in match[2].split(",")]
+        except (TypeError, ValueError):
+            raise ValueError(f"{word!r}: give a range like k=1..5 or values like k=1,2,5") from None
+    return swept
+
+
 def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
     """At a terminal: offer the next level, a what-if or a change until the user stops."""
     from mythos.lesson.runner import LEVELS, next_level
@@ -193,7 +212,7 @@ def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
         offer = [f"Enter = {nxt}"] if nxt else []
         offer += [lv for lv in LEVELS[LEVELS.index(nxt) + 1:]] if nxt else []
         offer += [f"{example}=<value>", f"{example}=<a>,<b> to compare"] if example else []
-        print(f"\n[{' | '.join([*offer, 'describe a change', 'ask a question?', 'q'])}]", file=sys.stderr)
+        print(f"\n[{' | '.join([*offer, 'describe a change', 'ask a question?', 'explore', 'q'])}]", file=sys.stderr)
         try:
             reply = input("> ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -205,6 +224,10 @@ def _climb_prompt(runner, run_dir, manifest: dict, quality: str) -> None:
             if not reply or reply in LEVELS:
                 before = _existing(manifest)
                 manifest = runner.more(run_dir, to=reply or None, quality=quality)
+            elif reply.split()[0] == "explore":
+                print(f"{'explore':<10} {runner.explore(run_dir, _parse_sweep(reply.split()[1:]))}")
+                manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+                continue
             elif reply.endswith("?") and " " in reply:
                 print("\n" + runner.follow(run_dir, reply))
                 manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -277,6 +300,21 @@ def _cmd_change(args: argparse.Namespace) -> int:
         raise SystemExit(f"error: {exc}") from None
     if changed:
         _show(*changed, {})
+    return 0
+
+
+def _cmd_explore(args: argparse.Namespace) -> int:
+    from mythos.lesson.runner import AskRunner
+
+    try:
+        path = AskRunner().explore(_ask_run_dir(args.run), _parse_sweep(args.vary))
+    except (ValueError, RuntimeError) as exc:
+        raise SystemExit(f"error: {exc}") from None
+    print(f"{'explore':<10} {path}")
+    if args.open:
+        import webbrowser
+
+        webbrowser.open(path.resolve().as_uri())
     return 0
 
 
@@ -418,6 +456,15 @@ def build_parser() -> argparse.ArgumentParser:
     change.add_argument("--command", default=DEFAULT_COMMAND)
     change.add_argument("--timeout", type=float, default=600.0)
     change.set_defaults(func=_cmd_change)
+
+    explore = sub.add_parser(
+        "explore", help="Interactive page of a run, with sliders for its parameters (no model call)")
+    explore.add_argument("vary", nargs="*",
+                         help="what the sliders change: k=1..5 or k=1,2,5 (default: the "
+                              "parameters the run makes most of)")
+    explore.add_argument("--run", default=None, help="run id, path or 'last' (default)")
+    explore.add_argument("--open", action="store_true", help="open it in the browser")
+    explore.set_defaults(func=_cmd_explore)
 
     follow = sub.add_parser(
         "follow", help="Ask a follow-up question about a run (text, one model call)")

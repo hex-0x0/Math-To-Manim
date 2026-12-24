@@ -109,7 +109,8 @@ B. "sim": when no model fits but something moves, write a simulation spec. Pytho
      half of the run), slope (straight-line rate of change), period. Add "from" and/or "to"
      (times: numbers or expressions of params and earlier quantities) to measure part of the run, e.g. one
      bounce, or the steady state after a transient. A quantity without reduce is an expression of params and
-     of quantities listed above it (theory).
+     of quantities listed above it (theory). Write theory in terms of the params, never with the number
+     one of them has now: the reader can change them.
    - Tolerances: expect rtol at most 0.1, invariant rtol at most 0.05. Choose honest ones.
    - Include at least one expect check that compares something MEASURED from the run with theory, and an
      invariant whenever something is conserved. Use "atol" in expect when the theory value is 0.

@@ -1133,3 +1133,138 @@ def test_labels_keep_clear_of_each_other():
     assert covered <= 6  # of 180: they all meet in the middle
     turns = (np.diff(offsets, axis=1) != 0).any(axis=2).sum()
     assert turns <= 6  # and they do not flicker
+
+
+# --------------------------------------------------------------------- #
+# The interactive page                                                  #
+# --------------------------------------------------------------------- #
+
+def _page_data(path):
+    text = path.read_text()
+    return text, json.loads(re.search(r"const D = (.*);\n", text)[1].replace("<\\/", "</"))
+
+
+def _unpack(packed):
+    import base64
+
+    import numpy as np
+
+    whole = np.frombuffer(base64.b64decode(packed["data"]), "<u1" if packed["bits"] == 8 else "<u2")
+    top = 255 if packed["bits"] == 8 else 65535
+    return (packed["lo"] + whole / top * (packed["hi"] - packed["lo"])).reshape(packed["shape"])
+
+
+def test_the_page_holds_every_solved_value(tmp_path):
+    import numpy as np
+
+    runner, prompts = _runner(tmp_path, [])
+    plan = {**SIM_PLAN, "title": "A </script> & title"}
+    run_dir, _ = runner.ask("spring?", plan=plan, to="plot")
+    path = runner.explore(run_dir, {"k": [1.0, 2.0, 8.0]})
+    text, data = _page_data(path)
+    assert not prompts and text.count("</script>") == 1 and "@@" not in text
+    assert 'src="figure.png"' in text and "http" not in re.sub(r"http://www\.w3\.org|http://purl\.org"
+                                                               r"|https://matplotlib\.org|http://creativecommons\.org", "", text)
+    slider, = data["sliders"]
+    own = SPRING["params"]["k"]
+    own = own["value"] if isinstance(own, dict) else own
+    assert slider["values"] == sorted({1.0, 2.0, 8.0, own}) and not slider["leftOut"]
+    assert slider["systems"][slider["values"].index(own)] == 0
+    t = np.linspace(0, data["tMax"], 1500)
+    m = SPRING["params"]["m"]
+    m = m["value"] if isinstance(m, dict) else m
+    for k, which in zip(slider["values"], slider["systems"]):
+        x = _unpack(data["systems"][which]["series"]["x"])
+        assert np.allclose(x, x[0] * np.cos(np.sqrt(k / m) * t), atol=1e-3)
+        period = data["systems"][which]["values"]["T_sim"]  # t_end holds one cycle at k = 1
+        assert period == (None if k == 1 else pytest.approx(2 * math.pi / math.sqrt(k / m), rel=0.01))
+        assert not data["systems"][which]["differs"]
+
+
+def test_theory_for_one_value_does_not_hide_the_others(tmp_path):
+    sim = {**SPRING, "checks": {**SPRING["checks"], "expect": [
+        *SPRING["checks"]["expect"],
+        {"name": "only here", "value": "T_sim", "equals": str(math.pi), "rtol": 0.01}]}}
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("spring", plan={**SIM_PLAN, "sim": sim})
+    _, data = _page_data(runner.explore(run_dir, {"k": [8.0]}))
+    assert [s["differs"] for s in data["systems"]] == [[], ["only here"]]
+
+
+def test_failed_values_are_left_out_and_named(tmp_path, monkeypatch):
+    from mythos.lesson import runner as runner_mod
+
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("spring", plan=SIM_PLAN)
+    solve = runner._solve
+
+    def fails_at_8(plan, *args, **kwargs):
+        k = plan["sim"]["params"]["k"]
+        if (k["value"] if isinstance(k, dict) else k) == 8:
+            raise runner_mod.PhysicsCheckFailed("no", ["no"])
+        return solve(plan, *args, **kwargs)
+
+    monkeypatch.setattr(runner, "_solve", fails_at_8)
+    _, data = _page_data(runner.explore(run_dir, {"k": [2.0, 8.0]}))
+    assert data["sliders"][0]["leftOut"] == [8.0] and 8.0 not in data["sliders"][0]["values"]
+    with pytest.raises(ValueError, match="no parameter zz"):
+        runner.explore(run_dir, {"zz": [1.0]})
+
+
+def test_sliders_follow_what_the_plan_shows():
+    from mythos.lesson.explore import VALUES, _coarse_first, choices
+
+    picked = choices(RESONANCE_PLAN, {"w": 1.0, "c": 0.2, "F": 0.3})
+    assert list(picked)[0] == "w" and picked["w"][0] == 0.4 and picked["w"][-1] == 1.8
+    assert all(len(v) == VALUES for v in picked.values()) and 0.2 in picked["c"]
+    values = list(range(9))
+    assert _coarse_first(values)[:3] == [0, 8, 4] and sorted(_coarse_first(values)) == values
+
+
+def test_a_runaway_system_does_not_shrink_the_view():
+    import numpy as np
+
+    from mythos.lesson.explore import _shared_view
+
+    def one(size):
+        return None, ({"view": [-1, 1, -2, 2], "items": [{"type": "particle"}]},
+                      {"0.at_x": np.array([-size, size]), "0.at_y": np.zeros(2)})
+
+    assert _shared_view([one(1)]) == [-1, 1, -2, 2]
+    x0, x1, y0, y1 = _shared_view([one(1), one(1e6)])
+    assert [x0, x1] == pytest.approx([-1.8, 1.8]) and y1 <= 3.6
+
+
+def test_every_kind_of_item_reaches_the_page():
+    import numpy as np
+
+    from mythos.lesson.explore import _item
+    from phy.scene import evaluate
+
+    items = [CHARGES | {"vector": ["X", "Y"], "around": [[0, 0]]}, VORTEX | {"vector": ["X", "t"]},
+             {"type": "disk", "center": [0, 0], "radius": 1, "angle": "t"},
+             {"type": "curve", "s": [0, 1], "x": "s", "y": "s*t"},
+             {"type": "text", "at": [0, 0], "text": "{t:.1f}"}]
+    t = np.linspace(0, 2, 40)
+    look, arrays = evaluate({"items": items}, {"t": t}, 40)
+    out = [_item(item, arrays, i, t, 1.0) for i, item in enumerate(look["items"])]
+    json.dumps(out, allow_nan=False)
+    assert out[0]["points"]["shape"][0] == 1 and out[0]["heads"]["shape"][2] == 4  # it stands still
+    assert out[1]["arrows"]["shape"][2] == 4
+    assert out[2]["angle"]["hi"] == pytest.approx(1.0) and out[4]["text"][-1] == "1.0"
+
+
+def test_ranges_on_the_command_line():
+    from mythos.cli import _parse_sweep
+
+    assert _parse_sweep(["k=1..5", "m=1,2"]) == {"k": [1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5], "m": [1, 2]}
+    with pytest.raises(ValueError, match="give a range"):
+        _parse_sweep(["faster"])
+
+
+def test_a_value_with_nothing_to_draw_is_left_out(tmp_path):
+    scene = {"items": [*SPRING_SCENE["items"], {"type": "circle", "center": [0, 0], "radius": "sqrt(k - 2)"}]}
+    runner, _ = _runner(tmp_path, [])
+    run_dir, _ = runner.ask("spring", plan={**SIM_PLAN, "scene": scene})
+    _, data = _page_data(runner.explore(run_dir, {"k": [1.0, 8.0]}))
+    assert data["sliders"][0]["values"] == [4.0, 8.0] and data["sliders"][0]["leftOut"] == [1.0]

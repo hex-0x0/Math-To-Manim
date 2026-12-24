@@ -20,6 +20,7 @@ Files in the run directory:
     video.mp4         level 4, video         (render-video.log)
     explainer.mp4     level 5, explainer     (render-explainer.log)
     lesson_scene.py   the fixed Manim template for levels 4 and 5
+    explore.html      the interactive page, if it was asked for
     followups.md      follow-up questions and their answers, if any were asked
     manifest.json     timings, outputs and status
 
@@ -51,6 +52,7 @@ OUTPUTS = {"text": "answer.md", "plot": "figure.png", "gif": "anim.gif",
 SCENES = {"video": "Video", "explainer": "Explainer"}  # classes in SCENE_SOURCE
 MAX_COMPARED = 4  # systems side by side
 CHART_FILE = "chart.json"  # the figure's curves, for the chart beat
+EXPLORE_FILE = "explore.html"
 FOLLOW_FILE = "followups.md"
 SOLVED_DIR = ".solved"  # slow solutions, shared by every run
 SCENE_FILE = "lesson_scene.py"
@@ -214,6 +216,48 @@ class AskRunner:
              "outputs": [str(p) for p in outputs]})
         self._step(run_dir, manifest, "compare", started)
         return outputs
+
+    def explore(self, run_dir: Path, swept: dict[str, list[float]] | None = None) -> Path:
+        """An interactive page of a saved run, with a slider for each parameter in ``swept``
+        (name to values; by default the ones the plan makes most of). No model call."""
+        from mythos.lesson import explore as page
+
+        run_dir = Path(run_dir)
+        manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        plan = json.loads((run_dir / "plan.json").read_text(encoding="utf-8"))
+        _, metas = model_catalog()
+        started = time.time()
+        result, meta, scene = self._solve(plan, metas)
+        if scene is None:
+            raise ValueError("this run has nothing that moves, so there is nothing to explore")
+        for name, values in (swept or {}).items():
+            plan_mod.with_params(plan, {name: values[0]})  # says so if there is no such parameter
+        swept = page.choices(plan, result.params, swept)
+        self.log("solving for " + ", ".join(f"{k} ({len(v)} values)" for k, v in swept.items()))
+
+        def solve(name: str, value: float):
+            variant = plan_mod.with_params(plan, {name: value})
+            if self._problems(variant, metas):
+                return None
+            try:
+                with np.errstate(invalid="ignore", divide="ignore"):  # the page shows a dash
+                    other, _, drawn = self._solve(variant, metas, theory=False)
+            except (PhysicsCheckFailed, ValueError):  # or there is nothing finite to draw
+                return None
+            return other, drawn
+
+        lesson = plan_mod.fill(plan, _values(result)) | {"model_meta": meta}
+        data = page.build(plan, lesson, (result, scene), solve, swept, time.time)
+        kind = "simulation" if plan.get("sim") else "physics model"
+        note = (f"Every system here was solved in Python by the {kind}, and passed its "
+                "accuracy checks. This page only draws them.")
+        media = [run_dir / OUTPUTS[level] for level in ("plot", "video", "explainer")
+                 if (run_dir / OUTPUTS[level]).exists()]
+        out = run_dir / EXPLORE_FILE
+        out.write_text(page.page(data, lesson, manifest["question"], note, media,
+                                 manifest.get("followups") or []), encoding="utf-8")
+        self._step(run_dir, manifest, "explore", started)
+        return out
 
     def follow(self, run_dir: Path, question: str) -> str:
         """Answer a question about a saved run, in text. One model call.
@@ -413,11 +457,12 @@ class AskRunner:
         self._step(run_dir, manifest, "physics", started)
         return result, lesson, scene
 
-    def _solve(self, plan: dict, metas: dict, stamp: Path | None = None):
+    def _solve(self, plan: dict, metas: dict, stamp: Path | None = None, theory: bool = True):
         """Run the plan's physics: ``(result, meta, scene)``, all None without any.
 
         Raises :class:`PhysicsCheckFailed` unless every check passes; ``stamp``
-        gets the checks either way.
+        gets the checks either way. Without ``theory``, a mismatch with the plan's formulas
+        or a number that cannot be measured is allowed: only the motion must be right.
         """
         from phy import scene as phy_scene
         from phy.checks import report
@@ -445,7 +490,8 @@ class AskRunner:
             if stamp:
                 stamp.write_text(json.dumps(result.stamp(), indent=1, default=float),
                                  encoding="utf-8")
-            if not result.verified:
+            if not result.verified and (theory or any(
+                    not c.passed and c.kind == "accuracy" for c in result.checks)):
                 raise PhysicsCheckFailed("physics checks failed; not rendering:\n"
                                          + report(result.checks),
                                          [f"{c.name}: {c.detail}" for c in result.checks

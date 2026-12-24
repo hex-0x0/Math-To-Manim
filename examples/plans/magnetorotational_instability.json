@@ -64,14 +64,14 @@
     "description": "measured growth rate of the radial gap"
    },
    "s_theory": {
-    "expr": "sqrt((-(2*wA2+1*Omega**2)+sqrt(16*wA2*Omega**2+Omega**4))/2)",
+    "expr": "sqrt((-(2*wA2+(4-2*q)*Omega**2)+sqrt(16*wA2*Omega**2+(4-2*q)**2*Omega**4))/2)",
     "unit": "1/s",
     "description": "growth rate from the dispersion relation"
    },
    "s_max": {
     "expr": "q*Omega/2",
     "unit": "1/s",
-    "description": "fastest possible growth rate, 3/4 of the orbital frequency"
+    "description": "fastest possible growth rate, half the shear rate times the orbital frequency"
    },
    "a_crit": {
     "expr": "2*q*Omega**2",
@@ -79,12 +79,12 @@
     "description": "field stiffness above which the instability switches off"
    },
    "T_e": {
-    "expr": "1/sqrt((-(2*wA2+1*Omega**2)+sqrt(16*wA2*Omega**2+Omega**4))/2)",
+    "expr": "1/sqrt((-(2*wA2+(4-2*q)*Omega**2)+sqrt(16*wA2*Omega**2+(4-2*q)**2*Omega**4))/2)",
     "unit": "s",
     "description": "e-folding time of the gap"
    },
    "orbit_gain": {
-    "expr": "exp(2*pi/Omega*sqrt((-(2*wA2+1*Omega**2)+sqrt(16*wA2*Omega**2+Omega**4))/2))",
+    "expr": "exp(2*pi/Omega*sqrt((-(2*wA2+(4-2*q)*Omega**2)+sqrt(16*wA2*Omega**2+(4-2*q)**2*Omega**4))/2))",
     "unit": "",
     "description": "factor by which the gap grows in one orbit"
    }
