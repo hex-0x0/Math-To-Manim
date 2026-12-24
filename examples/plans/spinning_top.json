@@ -200,14 +200,18 @@
     ]
    },
    {
-    "type": "curve",
-    "s": [
+    "type": "rod",
+    "from": [
      0,
-     1
+     0,
+     0
     ],
-    "x": "0",
-    "y": "0",
-    "z": "2.6*s"
+    "to": [
+     0,
+     0,
+     2.4
+    ],
+    "dashed": true
    },
    {
     "type": "rod",
@@ -223,24 +227,20 @@
     ]
    },
    {
-    "type": "curve",
-    "s": [
-     0,
-     1
+    "type": "cylinder",
+    "from": [
+     "1.33*nx",
+     "1.33*ny",
+     "1.33*nz"
     ],
-    "x": "1.4*nx + 0.6*(-ny*cos(2*pi*s) - nz*nx*sin(2*pi*s))/sqrt(nx**2+ny**2)",
-    "y": "1.4*ny + 0.6*(nx*cos(2*pi*s) - nz*ny*sin(2*pi*s))/sqrt(nx**2+ny**2)",
-    "z": "1.4*nz + 0.6*sqrt(nx**2+ny**2)*sin(2*pi*s)"
-   },
-   {
-    "type": "particle",
-    "at": [
-     "1.4*nx + 0.6*(-ny*cos(psi) - nz*nx*sin(psi))/sqrt(nx**2+ny**2)",
-     "1.4*ny + 0.6*(nx*cos(psi) - nz*ny*sin(psi))/sqrt(nx**2+ny**2)",
-     "1.4*nz + 0.6*sqrt(nx**2+ny**2)*sin(psi)"
+    "to": [
+     "1.47*nx",
+     "1.47*ny",
+     "1.47*nz"
     ],
-    "color": "yellow",
-    "size": "s"
+    "radius": 0.6,
+    "angle": "psi",
+    "color": "sky"
    },
    {
     "type": "particle",
@@ -266,7 +266,8 @@
      -0.8
     ],
     "scale": 1,
-    "color": "green"
+    "color": "green",
+    "label": "gravity"
    },
    {
     "type": "arrow",
@@ -281,7 +282,8 @@
      "k*Lz"
     ],
     "scale": 1,
-    "color": "blue"
+    "color": "blue",
+    "label": "angular momentum"
    },
    {
     "type": "arrow",
@@ -296,7 +298,8 @@
      0
     ],
     "scale": 0.9,
-    "color": "red"
+    "color": "red",
+    "label": "torque"
    },
    {
     "type": "particle",
@@ -307,22 +310,6 @@
     ],
     "color": "white",
     "size": "s"
-   },
-   {
-    "type": "text",
-    "at": [
-     0.03,
-     0.95
-    ],
-    "text": "blue: angular momentum"
-   },
-   {
-    "type": "text",
-    "at": [
-     0.03,
-     0.89
-    ],
-    "text": "red: torque    green: gravity"
    }
   ]
  },

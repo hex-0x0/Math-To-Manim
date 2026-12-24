@@ -23,6 +23,7 @@
   #scene { border: 1px solid var(--line); border-radius: 6px; }
   .row { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
   .row { flex-wrap: wrap; }
+  [hidden] { display: none !important; }
   .row input[type=range] { flex: 1; min-width: 60px; }
   input[type=range] { accent-color: var(--accent); height: 24px; }
   button, select { font: inherit; color: var(--ink); background: #222;
@@ -54,7 +55,7 @@
   <div class="stage">
     <div>
       <canvas id="scene" role="img" aria-label="The simulated system"></canvas>
-      <div class="row">
+      <div class="row" id="playback">
         <button id="play">Pause</button>
         <input id="time" type="range" min="0" max="1000" step="1" value="0" aria-label="Time">
         <span id="clock"></span>
@@ -63,12 +64,13 @@
           <option value="1" selected>1×</option><option value="2">2×</option>
         </select>
       </div>
-      <div class="row"><select id="series" aria-label="What the graph shows"></select>
+      <div class="row" id="graphs"><select id="series" aria-label="What the graph shows"></select>
         <span id="key" class="muted"></span></div>
       <canvas id="graph" role="img" aria-label="Graph over time"></canvas>
     </div>
     <div>
       <div id="sliders"></div>
+      <button id="reset" hidden>Back to the run's values</button>
       <p id="differs" hidden></p>
       <p id="held" class="muted"></p>
       <table id="numbers"></table>
@@ -195,25 +197,18 @@ const DRAW = {
     const [x, y] = at(m.at, u);
     if (m.trail > 0) {
       const first = Math.max(0, u - m.trail / D.tMax), steps = 160, p = [];
-      const eye = m.camera && at(m.camera, u);
       for (let k = 0; k <= steps; k++) {
         const s = first + (u - first) * k / steps;
-        if (!eye) { p.push(...at(m.at, s)); continue; }
-        const q = at(m.path, s);
-        for (const d of [0, 3]) p.push(eye[d] * q[0] + eye[d + 1] * q[1] + eye[d + 2] * q[2]);
+        p.push(...at(m.at, s));
       }
       c.globalAlpha = 0.45; c.lineWidth = 2;
       c.beginPath(); trace(c, p, 0, steps + 1); c.stroke(); c.globalAlpha = 1;
     }
     c.beginPath(); c.arc(px(x), py(y), 0.75 * m.size, 0, 7); c.fill();
-    if (m.label) {
-      const [dx, dy] = at(m.offset, u);
-      words(c, m.label, px(x) + dx * grow(), py(y) - dy * grow(), "center");
-    }
   },
   rod(c, m, u) {
-    c.strokeStyle = "#bbbbbb"; c.lineWidth = 3;
-    c.beginPath(); trace(c, [...at(m.from, u), ...at(m.to, u)], 0, 2); c.stroke();
+    c.lineWidth = 2.6; c.setLineDash(m.dashed ? [8, 6] : []);
+    c.beginPath(); trace(c, [...at(m.from, u), ...at(m.to, u)], 0, 2); c.stroke(); c.setLineDash([]);
   },
   spring(c, m, u) {
     c.lineWidth = 2; c.beginPath(); trace(c, coil(at(m.from, u), at(m.to, u)), 0, 19); c.stroke();
@@ -239,6 +234,11 @@ const DRAW = {
       if (Math.hypot(dx, dy) > 0.5) arrow(c, px(x) - 9 * dx, py(y) + 9 * dy, 18 * dx, -18 * dy, 0.5, 9);
     }
     c.globalAlpha = 1;
+  },
+  polygon(c, m, u) {
+    c.fillStyle = m.fill; c.lineWidth = 2.2; c.lineJoin = "round";
+    c.beginPath(); trace(c, at(m.points, u), 0, unpack(m.points).shape[1]); c.closePath();
+    c.fill(); c.stroke();
   },
   circle(c, m, u) {
     const [x, y] = at(m.center, u), r = Math.abs(at(m.radius, u)[0]) * zoom;
@@ -277,11 +277,143 @@ const DRAW = {
     words(c, text, px(x), py(y), "left");
   },
 };
+
+// ---- three dimensions --------------------------------------------------------------
+// The same rules as phy/solid.py: cut everything into small pieces and draw far to near.
+const LIGHT = [-0.45, 0.65, 0.62], SPAN = Math.max(X1 - X0, Y1 - Y0), LIFT = 0.004 * SPAN;
+const SHINE = [[0.78, 0.16, 0.12], [0.52, 0.30, 0.26], [0.24, 0.44, 0.5]];
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const minus = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mean = (points, k) => points.reduce((s, p) => s + p[k], 0) / points.length;
+function mix(color, tone, white = 0) {
+  const parts = [1, 3, 5].map(k => parseInt(color.slice(k, k + 2), 16) * tone);
+  return "rgb(" + parts.map(v => Math.round(v + (255 - v) * white)).join(",") + ")";
+}
+function directions(u) {
+  const a = (D.camera.azimuth + D.camera.turn * u) * Math.PI / 180, e = D.camera.elevation * Math.PI / 180;
+  const [sa, ca, se, ce] = [Math.sin(a), Math.cos(a), Math.sin(e), Math.cos(e)];
+  return [[-sa, ca, 0], [-se * ca, -se * sa, ce], [ce * ca, ce * sa, se]];
+}
+function solidPieces(m, world, seen, eye) {
+  const out = [], light = [0, 1, 2].map(k => LIGHT[0] * eye[0][k] + LIGHT[1] * eye[1][k] + LIGHT[2] * eye[2][k]);
+  m.shape.faces.forEach((face, f) => {
+    const w = face.map(k => world[k]), a = minus(w[2], w[0]), b = minus(w[3], w[1]);
+    let n = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const size = Math.hypot(...n) || 1;
+    n = n.map(v => v / size);
+    let facing = dot3(n, eye[2]);
+    if (!m.shape.closed && facing < 0) { n = n.map(v => -v); facing = -facing; }
+    if (facing <= 1e-6) return;
+    const own = m.shape.tones ? m.shape.tones[f] : 1;
+    const fill = mix(m.color, (0.5 + 0.5 * Math.max(0, dot3(n, light))) * own);
+    const edge = mix(m.color, 0.4 * own), rims = m.shape.rims[f], [across, along] = m.shape.cells[f];
+    const [p, q, r, s] = face.map(k => seen[k]);
+    const corner = (i, j) => [0, 1, 2].map(k => {
+      const x = i / across, y = j / along;
+      return (1 - y) * ((1 - x) * p[k] + x * q[k]) + y * ((1 - x) * s[k] + x * r[k]);
+    });
+    for (let j = 0; j < along; j++) for (let i = 0; i < across; i++) {
+      const cell = [corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1)];
+      const sides = [rims[0] && !j, rims[1] && i === across - 1, rims[2] && j === along - 1, rims[3] && !i];
+      const lines = [0, 1, 2, 3].filter(k => sides[k]).map(k => [cell[k], cell[(k + 1) % 4]]);
+      out.push({ near: mean(cell, 2), fills: [[fill, cell]], seam: true, lines, color: edge, width: 1.2 });
+    }
+  });
+  return out;
+}
+function linePieces(points, step, color, width, lift = LIFT, alpha = 1) {
+  const out = [];
+  for (let k = 0; k < points.length - 1; k += step) {
+    const part = points.slice(k, k + step + 1);
+    out.push({ near: mean(part, 2) + lift, fills: [], lines: [part], color, width, alpha });
+  }
+  return out;
+}
+const disc = (x, y, r) => Array.from({ length: 40 }, (_, k) =>
+  [x + r * Math.cos(k * Math.PI / 20), y + r * Math.sin(k * Math.PI / 20)]);
+function piecesOf(m, u, eye) {
+  const places = (v, s) => { const p = at(v, s), out = []; for (let k = 0; k < p.length; k += 3) out.push([p[k], p[k + 1], p[k + 2]]); return out; };
+  const look = p => [dot3(p, eye[0]), dot3(p, eye[1]), dot3(p, eye[2])];
+  let world = places(m.world, u);
+  if (m.shape) world = m.shape.mix.map(row => [0, 1, 2].map(k => row.reduce((sum, w, v) => sum + w * world[v][k], 0)));
+  const seen = world.map(look), dashed = list => m.dashed ? list.filter((_, k) => !(k % 2)) : list;
+  if (m.shape) return solidPieces(m, world, seen, eye);
+  if (m.type === "particle" || m.type === "swarm") {
+    const r = (m.type === "swarm" ? 0.28 * m.size + 0.8 : 0.75 * m.size) / zoom;
+    const out = seen.map(p => ({ near: p[2] + LIFT, fills: [[m.color, disc(p[0], p[1], r)]], lines: [] }));
+    if (m.trail > 0 && m.type === "particle") {
+      const first = Math.max(0, u - m.trail / D.tMax), past = [];
+      for (let k = 0; k <= 96; k++) past.push(look(places(m.world, first + (u - first) * k / 96)[0]));
+      out.push(...linePieces(past, 8, m.color, 2, LIFT, 0.5));
+    }
+    return out;
+  }
+  const [a, b] = seen;
+  if (m.type === "ball") {
+    const r = at(m.radius, u)[0], aim = Math.hypot(LIGHT[0], LIGHT[1]);
+    return [{ near: a[2], lines: [], fills: [[mix(m.color, 0.8), disc(a[0], a[1], r)],
+      ...SHINE.map(([size, shift, white], k) => [mix(m.color, 0.8 + 0.2 * (k + 1) / 3, white),
+        disc(a[0] + shift * r * LIGHT[0] / aim, a[1] + shift * r * LIGHT[1] / aim, size * r)])] }];
+  }
+  if (m.type === "circle") {
+    const ring = disc(a[0], a[1], at(m.radius, u)[0]).map(p => [...p, a[2]]);
+    return dashed(linePieces([...ring, ring[0]], m.dashed ? 1 : 8, m.color, 2));
+  }
+  const between = (p, q, s) => p.map((v, k) => v + s * (q[k] - v));
+  const straight = (p, q) => Array.from({ length: 15 }, (_, k) => between(p, q, k / 14));
+  if (m.type === "rod") return dashed(linePieces(straight(a, b), 1, m.color, 3));
+  if (m.type === "spring") {
+    const p = coil(a, b), way = [];
+    for (let k = 0; k < 19; k++) way.push([p[2 * k], p[2 * k + 1], a[2] + k / 18 * (b[2] - a[2])]);
+    return linePieces(way, 1, m.color, 2);
+  }
+  if (m.type === "arrow") {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+    if (length < 1e-3 * SPAN) return [];
+    const tip = Math.min(14 / zoom, 0.4 * length), neck = between(a, b, 1 - tip / length), side = 0.42 * tip / length;
+    return [...linePieces(straight(a, between(a, b, 1 - 0.8 * tip / length)), 1, m.color, 3.2),
+      { near: b[2] + LIFT, lines: [], fills: [[m.color, [b, [neck[0] - dy * side, neck[1] + dx * side],
+        [neck[0] + dy * side, neck[1] - dx * side]]]] }];
+  }
+  const parts = linePieces(seen, m.thin ? 1 : 8, m.color, m.thin ? 0.8 : 2.6);
+  if (m.floor) parts.forEach(p => { p.near = -Infinity; });
+  return dashed(parts);
+}
+function drawSpace(c, system, u) {
+  const eye = directions(u), pieces = [];
+  system.items.forEach((m, i) => { if (m.world) for (const p of piecesOf(m, u, eye)) pieces.push({ ...p, i }); });
+  pieces.sort((a, b) => a.near === b.near ? 0 : a.near - b.near);
+  c.lineCap = c.lineJoin = "round";
+  const path = points => { c.beginPath(); points.forEach((p, k) => k ? c.lineTo(px(p[0]), py(p[1])) : c.moveTo(px(p[0]), py(p[1]))); };
+  for (let k = 0; k < pieces.length;) {  // pieces of one item in a row: its fills, then its lines
+    let end = k;
+    while (end < pieces.length && pieces[end].i === pieces[k].i) end++;
+    const run = pieces.slice(k, end);
+    for (const piece of run) for (const [color, points] of piece.fills) {
+      c.fillStyle = color; path(points); c.closePath(); c.fill();
+      if (piece.seam) { c.strokeStyle = color; c.lineWidth = 0.8; c.stroke(); }
+    }
+    for (const piece of run) for (const points of piece.lines) {
+      c.globalAlpha = piece.alpha || 1; c.strokeStyle = piece.color; c.lineWidth = piece.width;
+      path(points); c.stroke(); c.globalAlpha = 1;
+    }
+    k = end;
+  }
+  c.lineCap = "butt"; c.lineJoin = "miter";
+}
+
 function drawScene(system, u) {
   const c = fit($("scene"), D.width, tall);
   c.fillStyle = BG; c.fillRect(0, 0, D.width, tall);
   c.font = D.letter * grow() + "px system-ui, sans-serif";
-  for (const m of system.items) { c.strokeStyle = c.fillStyle = m.color; DRAW[m.type](c, m, u); }
+  if (D.camera) drawSpace(c, system, u);
+  for (const m of system.items) if (!m.world) { c.strokeStyle = c.fillStyle = m.color; DRAW[m.type](c, m, u); }
+  for (const m of system.items) {
+    if (!m.label || m.shown && at(m.shown, u, true)[0] < 0.5) continue;
+    const [x, y] = at(m.anchor, u), [dx, dy] = at(m.offset, u);
+    c.fillStyle = m.color;
+    words(c, m.label, px(x) + dx * grow(), py(y) - dy * grow(), "center");
+  }
 }
 
 // ---- the graph ---------------------------------------------------------------------
@@ -350,16 +482,20 @@ function frame(stamp) {
 }
 function play(on) { playing = on; $("play").textContent = on ? "Pause" : "Play"; }
 
+let places = D.sliders.map(s => s.own);  // where each slider stands
 function choose(slider, k) {
-  // One parameter at a time differs from the run: the others go back.
-  for (const s of D.sliders) {
-    const own = s.systems.indexOf(0);
-    s.input.value = s === slider ? k : own;
-    s.output.textContent = number(s.values[s.input.value]) + unit(s.unit);
-  }
-  system = D.systems[slider ? slider.systems[k] : 0];
+  // Not every combination is solved: the other sliders go back as far as it takes.
+  const mine = D.sliders.map((s, i) => i === slider ? k : s.own);
+  const group = D.sliders.map((s, i) => D.together.includes(i) && D.together.includes(slider) ? places[i] : s.own);
+  const tries = [places, group, mine].map(all => all.map((p, i) => i === slider ? k : p));
+  places = tries.find(all => all.join() in D.grid);
+  D.sliders.forEach((s, i) => {
+    s.input.value = places[i];
+    s.output.textContent = number(s.values[places[i]]) + unit(s.unit);
+  });
+  system = D.systems[D.grid[places.join()] || 0];
   const own = system === D.systems[0];
-  $("wording").hidden = own;
+  $("wording").hidden = $("reset").hidden = own;
   $("missing").hidden = !Object.values(system.values).includes(null);
   $("differs").hidden = !system.differs.length;
   $("differs").textContent = "No longer true for these values: " + system.differs.join("; ")
@@ -375,24 +511,28 @@ function choose(slider, k) {
   }));
   draw();
 }
-for (const s of D.sliders) {
+for (const [i, s] of D.sliders.entries()) {
   const box = document.createElement("div"), label = document.createElement("label");
   const name = document.createElement("span");
   s.input = document.createElement("input"); s.output = document.createElement("output");
   box.className = "slider"; name.textContent = s.about; s.input.id = "p-" + s.name; label.htmlFor = s.input.id;
   Object.assign(s.input, { type: "range", min: 0, max: s.values.length - 1, step: 1 });
-  s.input.addEventListener("input", () => choose(s, Number(s.input.value)));
+  s.input.addEventListener("input", () => choose(i, Number(s.input.value)));
   label.append(name, s.output); box.append(label, s.input); $("sliders").append(box);
 }
 const gone = D.sliders.filter(s => s.leftOut.length)
   .map(s => `${s.about}: ${s.leftOut.map(number).join(", ")}`);
 $("held").textContent = [
-  D.sliders.length > 1 ? "Moving one slider puts the others back." : "",
+  D.sliders.length < 2 ? "" : !D.together.length ? "Moving one slider puts the others back."
+    : D.together.length === D.sliders.length ? "The sliders work together."
+    : `These work together: ${D.together.map(i => D.sliders[i].about).join(", ")}. Moving another one puts them back.`,
   gone.length ? `Left out because a check failed: ${gone.join("; ")}.` : "",
+  D.gaps ? `${D.gaps} combination${D.gaps > 1 ? "s are" : " is"} missing; choosing one puts the other sliders back.` : "",
   D.stopped ? "Some values are missing: this system is slow to solve." : ""].filter(Boolean).join(" ");
 for (const [name, s] of Object.entries(D.series))
   $("series").append(new Option(s.label + (unit(s.unit) && ` (${raise(s.unit)})`), name, name === D.first, name === D.first));
-if (!D.first) $("series").parentElement.hidden = $("graph").hidden = true;
+if (D.still || !D.first) $("graphs").hidden = $("graph").hidden = true;
+$("playback").hidden = D.still;
 $("series").addEventListener("change", draw);
 $("play").addEventListener("click", () => play(!playing));
 $("time").addEventListener("input", () => { play(false); now = $("time").value / 1000 * D.tMax; draw(); });
@@ -400,7 +540,8 @@ addEventListener("keydown", e => {
   if (e.key === " " && !["BUTTON", "SELECT"].includes(e.target.tagName)) { e.preventDefault(); play(!playing); }
 });
 addEventListener("resize", draw);
-play(playing); choose(null, 0); requestAnimationFrame(frame);
+$("reset").addEventListener("click", () => { places = D.sliders.map(s => s.own); choose(-1, 0); });
+play(playing && !D.still); choose(-1, 0); requestAnimationFrame(frame);
 </script>
 </body>
 </html>

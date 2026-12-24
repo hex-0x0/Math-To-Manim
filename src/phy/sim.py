@@ -194,9 +194,12 @@ def check_spec(spec: Any) -> list[str]:
     fields = spec.get("fields") or {}
     swarm = spec.get("swarm")
     if not isinstance(state, dict) or not isinstance(fields, dict) \
-            or not (state or fields or swarm):
+            or not (state or fields or swarm or params):
         return ["sim.state must name at least one state variable with its initial value "
-                "(or sim.fields at least one field, or sim.swarm a crowd of bodies)"]
+                "(or sim.fields at least one field, or sim.swarm a crowd of bodies; "
+                "a still picture needs sim.params)"]
+    if not (state or fields or swarm) and spec.get("events"):
+        return ["sim.events change the state, so they need sim.state"]
     if swarm and (fields or spec.get("events")):
         return ["sim.swarm cannot be combined with fields or events"]
     axes: set[str] = set()
@@ -262,11 +265,14 @@ def check_spec(spec: Any) -> list[str]:
     for name, rhs in equations.items():
         need(f"sim.equations.{name}", rhs,
              over_grid if name in fields else series_names - set(derived))
+    above: set[str] = set()  # a derived series may use the ones above it
     for name, entry in derived.items():
         d, where = _entry(entry), f"sim.derived.{name}"
         if not ("over" in d or "at" in d):
-            need(where, d.get("expr"), series_names - set(derived))
+            need(where, d.get("expr"), (series_names - set(derived)) | above)
+            above.add(name)
             continue
+        above.add(name)
         need(where, d.get("expr"), over_grid)
         allowed = OVER_BODIES if swarm else OVER
         if not (fields or swarm) or (swarm and "at" in d):
@@ -806,6 +812,8 @@ def run(spec: SimSpec | dict, *, expect: bool = True, keep: Path | None = None) 
     if isinstance(spec, dict):
         spec = SimSpec.from_dict(spec)
     params = {k: float(v["value"]) for k, v in spec.params.items()}
+    if not (spec.state or spec.fields or spec.swarm):
+        return _calculate(spec, params, expect)
     n = _samples(spec)
     t = np.linspace(0.0, spec.t_end, n)
     checks: list[Check] = []
@@ -827,6 +835,26 @@ def run(spec: SimSpec | dict, *, expect: bool = True, keep: Path | None = None) 
     if file and not saved and time.thread_time() - started > WORTH_KEEPING:
         _keep(file, fine, converges)
 
+    return _measure(spec, params, t, fine, [*checks, converges], expect)
+
+
+def _calculate(spec: SimSpec, params: dict[str, float], expect: bool) -> SimResult:
+    """A spec with nothing to solve: everything follows from the parameters, and from t if
+    something is moved by hand. One value of a parameter gives one still picture."""
+    t = np.linspace(0.0, spec.t_end, 600)
+    nothing = _Solution(True, "", np.empty((0, len(t))), None, [])
+    result = _measure(spec, params, t, nothing, [], expect)
+    bad = sorted(k for k, s in result.series.items() if not np.isfinite(s.values).all())
+    result.checks.insert(0, Check("every series is finite", not bad,
+                                  f"not finite: {bad}" if bad else f"{len(result.series)} series"))
+    result.kind = "calculated"
+    return result
+
+
+def _measure(spec: SimSpec, params: dict[str, float], t: np.ndarray, fine: _Solution,
+             checks: list[Check], expect: bool) -> SimResult:
+    """Series, quantities and the remaining checks of a solution."""
+    n = len(t)
     base: dict[str, Any] = {"t": t} | params | dict(zip(spec.state, fine.state))
     env = dict(base)
     info = spec.describe()["series"]
@@ -840,9 +868,8 @@ def run(spec: SimSpec | dict, *, expect: bool = True, keep: Path | None = None) 
             else:
                 env[name] = fine.space.grid.probe(values, [_scalar(c, params) for c in d["at"]])
         else:
-            env[name] = _evaluate(d["expr"], base, n)
+            env[name] = _evaluate(d["expr"], env, n)
         series[name] = Series(env[name], d.get("label", name), d.get("unit", ""))
-    checks.append(converges)
 
     quantities: dict[str, Quantity] = {}
     for name, q in spec.quantities.items():

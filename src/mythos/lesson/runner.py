@@ -229,14 +229,15 @@ class AskRunner:
         started = time.time()
         result, meta, scene = self._solve(plan, metas)
         if scene is None:
-            raise ValueError("this run has nothing that moves, so there is nothing to explore")
+            raise ValueError("this run has no scene, so there is nothing to explore")
         for name, values in (swept or {}).items():
             plan_mod.with_params(plan, {name: values[0]})  # says so if there is no such parameter
+        chosen = bool(swept)
         swept = page.choices(plan, result.params, swept)
-        self.log("solving for " + ", ".join(f"{k} ({len(v)} values)" for k, v in swept.items()))
+        self.log("solving for other values of " + ", ".join(swept))
 
-        def solve(name: str, value: float):
-            variant = plan_mod.with_params(plan, {name: value})
+        def solve(changed: dict[str, float]):
+            variant = plan_mod.with_params(plan, changed)
             if self._problems(variant, metas):
                 return None
             try:
@@ -247,8 +248,9 @@ class AskRunner:
             return other, drawn
 
         lesson = plan_mod.fill(plan, _values(result)) | {"model_meta": meta}
-        data = page.build(plan, lesson, (result, scene), solve, swept, time.time)
-        kind = "simulation" if plan.get("sim") else "physics model"
+        data = page.build(plan, lesson, (result, scene), solve, swept, time.time, chosen)
+        kind = {"simulated": "simulation", "calculated": "calculation"}.get(
+            getattr(result, "kind", ""), "physics model")
         note = (f"Every system here was solved in Python by the {kind}, and passed its "
                 "accuracy checks. This page only draws them.")
         media = [run_dir / OUTPUTS[level] for level in ("plot", "video", "explainer")
@@ -257,6 +259,7 @@ class AskRunner:
         out.write_text(page.page(data, lesson, manifest["question"], note, media,
                                  manifest.get("followups") or []), encoding="utf-8")
         self._step(run_dir, manifest, "explore", started)
+        self._refresh_gallery(run_dir)
         return out
 
     def follow(self, run_dir: Path, question: str) -> str:
@@ -410,10 +413,19 @@ class AskRunner:
         except BaseException as exc:
             manifest["status"] = "failed"
             manifest["error"] = f"{type(exc).__name__}: {exc}"[:3000]
-            self._save(run_dir, manifest)
             raise
-        self._save(run_dir, manifest)
+        finally:
+            self._save(run_dir, manifest)
+            self._refresh_gallery(run_dir)
         return manifest
+
+    @staticmethod
+    def _refresh_gallery(run_dir: Path) -> None:
+        """Keep the page of all runs current, if the user has made one."""
+        from mythos.lesson import gallery
+
+        if (run_dir.parent / gallery.FILE).exists():
+            gallery.write(run_dir.parent)
 
     def _climb(self, run_dir: Path, manifest: dict, physics: tuple, to: str,
                quality: str) -> None:
@@ -422,10 +434,12 @@ class AskRunner:
             out = run_dir / OUTPUTS[level]
             if level in manifest["outputs"] and out.exists():
                 continue
-            if not lesson.get(LEVEL_KEYS[level]):
+            still = level == "gif" and scene and scene[0].get("still")
+            if still or not lesson.get(LEVEL_KEYS[level]):
                 if level not in manifest["skipped"]:
                     manifest["skipped"].append(level)
-                self.log(f"{level}: the plan has none for this question, skipping")
+                self.log(f"{level}: " + ("nothing in this picture moves" if still else
+                                         "the plan has none for this question") + ", skipping")
                 continue
             started = time.time()
             self.log(f"{level}: rendering")
@@ -451,7 +465,7 @@ class AskRunner:
             np.savez_compressed(run_dir / "data.npz", t=result.t, **arrays)
             values = _values(result)
             self.log(f"physics: {len(result.checks)} checks passed"
-                     + (" (simulated)" if plan.get("sim") else ""))
+                     + (f" ({result.kind})" if plan.get("sim") else ""))
         lesson = plan_mod.fill(plan, values) | {"model_meta": meta}
         (run_dir / "lesson.json").write_text(json.dumps(lesson, indent=1), encoding="utf-8")
         self._step(run_dir, manifest, "physics", started)
@@ -522,6 +536,11 @@ class AskRunner:
                                  lo=lo, hi=hi, params=spec.get("params") or {},
                                  title=spec.get("title") or title,
                                  x_label=spec.get("x_label"), y_label=spec.get("y_label"))
+            elif spec.get("scene"):
+                from phy import scene as phy_scene
+
+                phy_scene.picture(scene[0], scene[1], result.t, out, when=float(spec.get("t", 0.0)),
+                                  title=title, notes=spec.get("notes") or (), stamp=result.stamp())
             elif plan_mod.is_chart(spec, lesson["model_meta"]):
                 data = phy_render.chart_data(result, spec, solve=lambda value: self._quantities(
                     lesson, spec["sweep"], value))
@@ -678,6 +697,11 @@ def answer_markdown(lesson: dict, result, manifest: dict | None = None) -> str:
                      "`checks.json`): the motion solves the stated equations accurately and "
                      "the measured values match the stated theory. Whether those equations are "
                      "the right physics is not checked.")
+    elif result is not None and getattr(result, "kind", "") == "calculated":
+        passed = sum(c.passed for c in result.checks)
+        parts.append(f"**Calculated:** {passed}/{len(result.checks)} checks passed (see "
+                     "`checks.json`): the numbers in the picture match the stated theory. "
+                     "Whether that theory is the right physics is not checked.")
     elif result is not None:
         passed = sum(c.passed for c in result.checks)
         parts.append(f"**Checked:** {passed}/{len(result.checks)} physics checks of "

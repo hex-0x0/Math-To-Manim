@@ -1,0 +1,290 @@
+{
+ "title": "When does a block slide down a ramp?",
+ "claim": "A block slides only if the ramp's slope, tan(angle), is larger than the friction coefficient.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "A block on a ramp with friction",
+  "params": {
+   "alpha": {
+    "value": 0.5,
+    "unit": "rad",
+    "description": "angle of the ramp"
+   },
+   "mu": {
+    "value": 0.25,
+    "unit": "",
+    "description": "friction coefficient"
+   },
+   "m": {
+    "value": 1.0,
+    "unit": "kg",
+    "description": "mass of the block"
+   },
+   "g": {
+    "value": 9.81,
+    "unit": "m/s^2",
+    "description": "gravity"
+   },
+   "L": {
+    "value": 8.0,
+    "unit": "m",
+    "description": "length of the ramp"
+   },
+   "s0": {
+    "value": 0.7,
+    "unit": "m",
+    "description": "starting distance from the top"
+   },
+   "k": {
+    "value": 0.18,
+    "unit": "",
+    "description": "drawing scale of the force arrows"
+   }
+  },
+  "state": {
+   "x": {
+    "initial": 0,
+    "label": "distance slid",
+    "unit": "m"
+   },
+   "v": {
+    "initial": 0,
+    "label": "speed",
+    "unit": "m/s"
+   }
+  },
+  "equations": {
+   "x": "v",
+   "v": "g*Max(0, sin(alpha)-mu*cos(alpha))"
+  },
+  "derived": {
+   "f": {
+    "expr": "m*g*Min(mu*cos(alpha), sin(alpha))",
+    "label": "friction",
+    "unit": "N"
+   },
+   "E": {
+    "expr": "m*v**2/2 + m*g*(L-x)*sin(alpha) + m*g*Min(mu*cos(alpha), sin(alpha))*x",
+    "label": "energy with heat",
+    "unit": "J"
+   }
+  },
+  "quantities": {
+   "a_sim": {
+    "expr": "v",
+    "unit": "m/s^2",
+    "description": "measured acceleration down the ramp",
+    "reduce": "slope"
+   },
+   "a_theory": {
+    "expr": "g*Max(0, sin(alpha)-mu*cos(alpha))",
+    "unit": "m/s^2",
+    "description": "acceleration from the forces along the ramp"
+   },
+   "a_free": {
+    "expr": "g*sin(alpha)",
+    "unit": "m/s^2",
+    "description": "acceleration without friction"
+   },
+   "mu_hold": {
+    "expr": "tan(alpha)",
+    "unit": "",
+    "description": "friction coefficient that would just hold the block, tan(angle)"
+   },
+   "v_end": {
+    "expr": "v",
+    "unit": "m/s",
+    "description": "speed at the end of the run",
+    "reduce": "final"
+   }
+  },
+  "checks": {
+   "invariants": [
+    {
+     "name": "energy plus heat from friction is conserved",
+     "expr": "E",
+     "rtol": 1e-06
+    }
+   ],
+   "expect": [
+    {
+     "name": "acceleration matches the forces",
+     "value": "a_sim",
+     "equals": "a_theory",
+     "rtol": 0.001
+    }
+   ]
+  },
+  "t_end": 1.7,
+  "time_unit": "s"
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "polygon",
+    "points": [
+     [
+      0,
+      0
+     ],
+     [
+      "L*cos(alpha)",
+      0
+     ],
+     [
+      0,
+      "L*sin(alpha)"
+     ]
+    ],
+    "color": "grey"
+   },
+   {
+    "type": "box",
+    "at": [
+     "(s0+x)*cos(alpha) + 0.35*sin(alpha)",
+     "(L-s0-x)*sin(alpha) + 0.35*cos(alpha)"
+    ],
+    "width": 1,
+    "height": 0.7,
+    "angle": "-alpha",
+    "color": "orange"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "(s0+x)*cos(alpha) + 0.35*sin(alpha)",
+     "(L-s0-x)*sin(alpha) + 0.35*cos(alpha)"
+    ],
+    "vector": [
+     0,
+     "-m*g"
+    ],
+    "scale": "k",
+    "color": "green",
+    "label": "weight"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "(s0+x)*cos(alpha) + 0.35*sin(alpha)",
+     "(L-s0-x)*sin(alpha) + 0.35*cos(alpha)"
+    ],
+    "vector": [
+     "m*g*cos(alpha)*sin(alpha)",
+     "m*g*cos(alpha)**2"
+    ],
+    "scale": "k",
+    "color": "blue",
+    "label": "push of the ramp"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "(s0+x)*cos(alpha) + 0.35*sin(alpha)",
+     "(L-s0-x)*sin(alpha) + 0.35*cos(alpha)"
+    ],
+    "vector": [
+     "-f*cos(alpha)",
+     "f*sin(alpha)"
+    ],
+    "scale": "k",
+    "color": "red",
+    "label": "friction"
+   }
+  ]
+ },
+ "answer": {
+  "text": "Gravity pulls the block straight down, but the ramp only lets it move along the slope. The ramp pushes back at right angles and cancels part of the weight. What is left pulls the block downhill, and friction pulls uphill. Friction can grow only up to the friction coefficient times the ramp's push. Here the block wins and speeds up at {a_sim:.2f} m/s², against {a_free:.2f} m/s² on an icy ramp. It would stay put if the friction coefficient were above {mu_hold:.2f}. The mass drops out, so a heavy block and a light one slide alike.",
+  "equation": "a = g\\,(\\sin\\alpha - \\mu\\cos\\alpha)",
+  "numbers": [
+   "a_sim",
+   "a_theory",
+   "a_free",
+   "mu_hold",
+   "v_end"
+  ]
+ },
+ "figure": {
+  "sweep": "mu",
+  "range": [
+   0,
+   0.8
+  ],
+  "points": 25,
+  "quantity": "a_sim",
+  "theory": "a_theory"
+ },
+ "gif": {
+  "t_max": 1.7,
+  "speed": 0.5
+ },
+ "video": [
+  {
+   "kind": "sim",
+   "t_max": 1.7,
+   "speed": 0.25,
+   "caption": "Friction is weaker than the downhill part of the weight."
+  },
+  {
+   "kind": "compare",
+   "param": "mu",
+   "values": [
+    0.1,
+    0.6
+   ],
+   "t_max": 1.7,
+   "speed": 0.3,
+   "caption": "More friction holds the block in place."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "When does a block slide down a ramp?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 1.7,
+   "speed": 0.25,
+   "plot": [
+    "v"
+   ],
+   "caption": "The speed grows steadily: a constant acceleration."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "a",
+    "=",
+    "g\\sin\\alpha",
+    "-",
+    "\\mu g\\cos\\alpha"
+   ],
+   "highlight": [
+    4
+   ],
+   "caption": "Downhill pull minus the most friction can give."
+  },
+  {
+   "kind": "compare",
+   "param": "mu",
+   "values": [
+    0.1,
+    0.6
+   ],
+   "t_max": 1.7,
+   "speed": 0.3,
+   "caption": "Too much friction, and it never starts."
+  },
+  {
+   "kind": "chart",
+   "caption": "Above a certain friction, the acceleration is zero."
+  },
+  {
+   "kind": "value",
+   "text": "It holds above {mu_hold:.2f}",
+   "caption": "That limit is the tangent of the ramp's angle, whatever the mass."
+  }
+ ]
+}

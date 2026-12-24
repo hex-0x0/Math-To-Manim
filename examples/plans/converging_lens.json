@@ -1,0 +1,281 @@
+{
+ "title": "How a lens forms an image",
+ "claim": "Rays from one point meet again at one point, and where depends on how far away the object is.",
+ "model": null,
+ "params": {},
+ "sim": {
+  "title": "A thin converging lens",
+  "state": {},
+  "equations": {},
+  "params": {
+   "do": {
+    "value": 5.0,
+    "unit": "cm",
+    "description": "distance of the object from the lens"
+   },
+   "f": {
+    "value": 2.0,
+    "unit": "cm",
+    "description": "focal length of the lens"
+   },
+   "h": {
+    "value": 1.0,
+    "unit": "cm",
+    "description": "height of the object"
+   }
+  },
+  "derived": {
+   "di": {
+    "expr": "f*do/(do-f)",
+    "label": "image distance",
+    "unit": "cm"
+   },
+   "hi": {
+    "expr": "-h*di/do",
+    "label": "image height",
+    "unit": "cm"
+   },
+   "far": {
+    "expr": "Max(di, 0) + 1.5",
+    "label": "where the drawn rays end",
+    "unit": "cm"
+   }
+  },
+  "quantities": {
+   "slope_a": {
+    "expr": "-h/f",
+    "unit": "",
+    "description": "slope of the ray through the focal point"
+   },
+   "slope_b": {
+    "expr": "-h/do",
+    "unit": "",
+    "description": "slope of the ray through the middle of the lens"
+   },
+   "di_rays": {
+    "expr": "h/(slope_b - slope_a)",
+    "unit": "cm",
+    "description": "distance at which the two drawn rays cross"
+   },
+   "di_theory": {
+    "expr": "1/(1/f - 1/do)",
+    "unit": "cm",
+    "description": "image distance from the lens equation"
+   },
+   "size": {
+    "expr": "di_theory/do",
+    "unit": "",
+    "description": "size of the image compared with the object"
+   }
+  },
+  "checks": {
+   "expect": [
+    {
+     "name": "the drawn rays cross where the lens equation says",
+     "value": "di_rays",
+     "equals": "di_theory",
+     "rtol": 1e-09
+    }
+   ]
+  },
+  "t_end": 1,
+  "time_unit": "s"
+ },
+ "scene": {
+  "items": [
+   {
+    "type": "rod",
+    "from": [
+     "-do-1",
+     0
+    ],
+    "to": [
+     "far",
+     0
+    ],
+    "color": "grey",
+    "dashed": true
+   },
+   {
+    "type": "curve",
+    "s": [
+     0,
+     1
+    ],
+    "x": "0.18*sin(2*pi*s)",
+    "y": "1.9*cos(2*pi*s)",
+    "color": "sky"
+   },
+   {
+    "type": "rod",
+    "from": [
+     "-do",
+     "h"
+    ],
+    "to": [
+     0,
+     "h"
+    ],
+    "color": "red"
+   },
+   {
+    "type": "rod",
+    "from": [
+     0,
+     "h"
+    ],
+    "to": [
+     "far",
+     "h - far*h/f"
+    ],
+    "color": "red"
+   },
+   {
+    "type": "rod",
+    "from": [
+     "-do",
+     "h"
+    ],
+    "to": [
+     "far",
+     "-far*h/do"
+    ],
+    "color": "orange"
+   },
+   {
+    "type": "rod",
+    "from": [
+     "-do",
+     "h"
+    ],
+    "to": [
+     0,
+     "hi"
+    ],
+    "color": "yellow"
+   },
+   {
+    "type": "rod",
+    "from": [
+     0,
+     "hi"
+    ],
+    "to": [
+     "far",
+     "hi"
+    ],
+    "color": "yellow"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "-do",
+     0
+    ],
+    "vector": [
+     0,
+     "h"
+    ],
+    "color": "blue",
+    "label": "object"
+   },
+   {
+    "type": "arrow",
+    "from": [
+     "di",
+     0
+    ],
+    "vector": [
+     0,
+     "hi"
+    ],
+    "color": "green",
+    "label": "image"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "f",
+     0
+    ],
+    "size": "s",
+    "color": "white",
+    "label": "focus"
+   },
+   {
+    "type": "particle",
+    "at": [
+     "-f",
+     0
+    ],
+    "size": "s",
+    "color": "white"
+   }
+  ]
+ },
+ "answer": {
+  "text": "Light leaves each point of the object in all directions. The lens bends the rays, so those from one point meet again at one point on the other side. Three rays are easy to draw: one through the middle goes straight on, one parallel to the axis bends through the far focus, and one through the near focus leaves parallel. Here they meet {di_theory:.2f} cm behind the lens, upside down and {size:.2f} times as tall. Bring the object closer and the image moves away and grows. Inside the focal length the rays never meet, and you have a magnifying glass.",
+  "equation": "\\frac{1}{f} = \\frac{1}{d_o} + \\frac{1}{d_i}",
+  "numbers": [
+   "di_theory",
+   "di_rays",
+   "size"
+  ]
+ },
+ "figure": {
+  "scene": true
+ },
+ "gif": null,
+ "video": [
+  {
+   "kind": "compare",
+   "param": "do",
+   "values": [
+    5,
+    3
+   ],
+   "t_max": 6,
+   "caption": "A closer object gives a bigger image, farther away."
+  }
+ ],
+ "beats": [
+  {
+   "kind": "headline",
+   "text": "How does a lens make an image?"
+  },
+  {
+   "kind": "sim",
+   "t_max": 7,
+   "caption": "Rays from the arrow's tip all meet at one point."
+  },
+  {
+   "kind": "equation",
+   "latex": [
+    "\\frac{1}{f}",
+    "=",
+    "\\frac{1}{d_o}",
+    "+",
+    "\\frac{1}{d_i}"
+   ],
+   "highlight": [
+    4
+   ],
+   "caption": "Focal length and object distance fix where the image forms."
+  },
+  {
+   "kind": "compare",
+   "param": "do",
+   "values": [
+    5,
+    3
+   ],
+   "t_max": 6,
+   "caption": "A closer object gives a bigger image, farther away."
+  },
+  {
+   "kind": "value",
+   "text": "The image is {size:.2f} times as tall",
+   "caption": "Size follows from the two distances."
+  }
+ ]
+}

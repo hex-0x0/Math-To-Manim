@@ -116,14 +116,33 @@ B. "sim": when no model fits but something moves, write a simulation spec. Pytho
      invariant whenever something is conserved. Use "atol" in expect when the theory value is 0.
    - Expressions: SymPy syntax using only declared names, t, numbers, + - * / ** ( ) and sin cos tan exp
      log sqrt abs atan2 sinh cosh tanh Max Min sign floor pi. Names must not be Python keywords.
-C. Neither ("model": null, "sim": null) only for questions with nothing that moves.
+   - WHEN NOTHING MOVES BY ITSELF (light through a lens or prism, forces on a bridge or a ladder, a
+     circuit, a geometry or level diagram): still write a sim, with "state": {{}} and "equations": {{}}, and
+     draw the thing itself as the scene. Everything then follows from params and "derived", which may use
+     t and the derived series listed above them. The learner gets a page with sliders, so make what
+     matters a parameter (the object's distance, the angle, the load) and compute every position from
+     it. Checks: get one number in two different ways, e.g. where two drawn rays really cross against the
+     lens formula, or the sum of all forces against 0 (with "atol").
+     Choose one: a still picture (nothing uses t; "gif": null, "video": null, "t_end": 1, figure
+     {{"scene": true}}, sim beats with t_max 5 show it in the explainer), or, when a change teaches more,
+     let t move one thing slowly (the object walks to the lens: "do": "d0 - v*t") and make the gif and video.
+C. Neither ("model": null, "sim": null) only when there is no system to draw (pure mathematics, a
+   definition, history).
 
 "scene" (required with "sim"; optional with a model, which has its own): what the system looks like.
    {{"items": [...], "view": [xmin, xmax, ymin, ymax]}}   positions are [x, y] expressions of t, state,
    derived and params. Draw the system in real space, the way it would look, not a graph. Items:
    {{"type":"particle","at":[x,y],"color":"blue","size":"s|m|l","label":"short name","trail":<seconds>}}
-   {{"type":"rod","from":[x,y],"to":[x,y]}}        {{"type":"spring","from":[x,y],"to":[x,y],"color":"purple"}}
-   {{"type":"arrow","from":[x,y],"vector":[vx,vy],"scale":1,"color":"red"}}   (force, velocity, field)
+   {{"type":"rod","from":[x,y],"to":[x,y]}}  a straight line; with "color" a light ray or a wire, and with
+     "dashed": true a construction line, an axis or a virtual ray      {{"type":"spring","from":[x,y],"to":[x,y],"color":"purple"}}
+   {{"type":"arrow","from":[x,y],"vector":[vx,vy],"scale":1,"color":"red","label":"weight"}}   (force, velocity, field)
+     The label sits beside the tip. Name every arrow this way, in one or two words, never with a colour key.
+   {{"type":"box","at":[x,y],"width":1,"height":0.6,"angle":"-alpha","label":"block"}}   a solid block, cart,
+     piston, beam or slit wall: its centre, its size and its turn anticlockwise in radians. 2D only
+   {{"type":"polygon","points":[[x,y],[x,y],[x,y]]}}   any solid shape by its 3-40 corners: a ramp, a wedge, a
+     prism, a wall; in 3D a flat plate or a loop of wire, with corners [x, y, z]
+     Solid shapes hide what is listed before them, so list the ground first, bodies next and arrows last.
+     Bodies people know as solid (a crate, a car, a door) are shapes, not dots; put them ON their surface.
    {{"type":"circle","center":[x,y],"radius":r,"dashed":true}}   {{"type":"anchor","at":[x,y]}} (a fixed support)
    {{"type":"disk","center":[x,y],"radius":r,"angle":"Omega*t"}}  (a turning disk or frame, with spokes)
    {{"type":"text","at":[x,y],"text":"separation {{sep:.2f}}"}}  (live values of state, derived, params, t)
@@ -146,15 +165,23 @@ C. Neither ("model": null, "sim": null) only for questions with nothing that mov
      evenly spaced around each charge in "around" (list the positive charges only, or every charge when all
      have one sign), and/or pass through the points in "from": [[x,y],...]. Use lines for the shape of a
      field and vectors for its strength, rarely both. Not for a field that is the same everywhere.
+   Particles, arrows, boxes, polygons, circles, rods and springs may have a "label"; it finds its own place.
    Any item may have "body": 0 to follow one body of the swarm: its expressions may then use that body's
      state, e.g. a red particle with a trail inside a gas.
-   3D: when the motion is truly three-dimensional (a helix, a precessing top, a tilted orbit), give every
-     position and vector as [x, y, z] and curves a "z" (z is up). Python projects it. Add
-     {{"type":"floor","size":<half-width>,"z":<height>}} for depth, and optionally "camera":
-     {{"azimuth": 35, "elevation": 22, "turn": 40}} (degrees) next to "items"; turn swings the view slowly
-     round over the whole run, which shows depth (30 to 60; leave it out if the motion is hard to follow). Leave "view" out. Text positions become
-     fractions of the picture, [0.03, 0.95] = top left. A sphere is a circle with a 3D center; draw rings
-     as curves. No disk, anchor or heatmap in 3D.
+   {{"type":"ball","center":[x,y],"radius":0.5,"label":"Earth"}}   a solid round body (a planet, a ball, a nucleus)
+   3D: when the system is truly three-dimensional (a helix, a precessing top, a tilted orbit, a current loop),
+     give every position and vector as [x, y, z] and curves a "z" (z is up). Python projects it, and near
+     things hide far ones. Solid bodies:
+     {{"type":"ball","center":[x,y,z],"radius":r}}      {{"type":"box","at":[x,y,z],"width":a,"depth":b,"height":c,
+       "angle":"turn about its height, radians","axis":[ax,ay,az]}} (axis: where its height points, default up)
+     {{"type":"cylinder","from":[x,y,z],"to":[x,y,z],"radius":r,"end_radius":0,"angle":"psi"}} a wheel, a rod, a
+       coil's core, a disk (from and to close together) or a cone (end_radius 0). Give "angle" if it spins: its
+       sectors then show the turning. A polygon in 3D is a flat plate and must be convex.
+     Add {{"type":"floor","size":<half-width>,"z":<height>}} for depth when there is a ground, and optionally
+     "camera": {{"azimuth": 35, "elevation": 22, "turn": 40}} (degrees) next to "items"; turn swings the view
+     slowly round over the whole run (30 to 60; leave it out if the motion is hard to follow). Leave "view" out.
+     Text positions become fractions of the picture, [0.03, 0.95] = top left. Draw rings as curves or thin
+     cylinders. No disk, anchor, heatmap, vectors or lines in 3D.
    colors: blue orange green red purple sky yellow grey white. Pick t_end, initial values and the view so
    the motion is clearly visible and stays on screen for the whole run.
    - Draw what an observer would see. If the system rotates or orbits, draw it in the lab frame: put the
@@ -172,6 +199,8 @@ LEVELS
 2. "figure": one static plot, or null if a plot would not help.
    With a model or sim: {{"series": ["<series>",...], "t_max": <seconds>, "notes": ["T = {{T_sim:.3f}} s"],
                           "log": false}}
+   A picture of the scene itself at one moment: {{"scene": true, "t": 0, "notes": []}}. Use it for still
+   pictures, force diagrams and layouts.
    With fields, instead of series: {{"field": "u", "times": [0, 1, 2], "notes": []}}  (snapshots, up to 5)
    Other charts with a model or sim, when the answer is not a curve over time:
      {{"sweep": "<parameter>", "range": [lo, hi], "points": 25, "quantity": "<measured quantity>",
@@ -601,7 +630,12 @@ def validate(plan: Any, model_meta: dict | None) -> list[str]:
         if not isinstance(figure, dict):
             ctx.errors.append("figure must be an object or null")
         elif has_physics:
-            if "field" in figure:
+            if figure.get("scene"):
+                if not ctx.meta.get("has_scene"):
+                    ctx.errors.append("figure: there is no scene to draw")
+                if not isinstance(figure.get("t", 0), (int, float)):
+                    ctx.errors.append("figure: t must be a number, the moment to draw")
+            elif "field" in figure:
                 _profiles(ctx, figure)
             elif "sweep" in figure:
                 _sweep(ctx, figure)

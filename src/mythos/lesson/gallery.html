@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Runs</title>
+<style>
+  :root { color-scheme: dark; --bg: #111; --ink: #f2f2f2; --muted: #a6a6a6; --line: #333;
+          --accent: #e69f00; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-bottom: 20px; }
+  h1 { font-size: 26px; margin: 0; }
+  input { font: inherit; color: var(--ink); background: #222; border: 1px solid #555;
+          border-radius: 6px; padding: 7px 12px; width: min(100%, 340px); }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 22px;
+       grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+  li { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; display: flex;
+       flex-direction: column; }
+  .thumb { position: relative; display: grid; place-items: center; aspect-ratio: 4 / 3; background: #fff; color: #555; }
+  .thumb.none { background: #1b1b1b; color: var(--muted); }
+  .thumb img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .about { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  h2 { font-size: 17px; line-height: 1.3; margin: 0; }
+  p { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+  .muted { color: var(--muted); }
+  .note { color: var(--accent); }
+  nav { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: auto; padding-top: 6px; font-size: 15px; }
+  a { color: #7cc4f0; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Runs</h1>
+    <input id="search" type="search" placeholder="Search" aria-label="Search runs">
+    <span id="count" class="muted" role="status"></span>
+  </header>
+  <ul id="runs">@@CARDS@@</ul>
+</main>
+<script>
+"use strict";
+const cards = [...document.querySelectorAll("#runs > li")], search = document.getElementById("search");
+function filter() {
+  const words = search.value.toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  for (const card of cards) {
+    card.hidden = !words.every(w => card.dataset.text.includes(w));
+    shown += !card.hidden;
+  }
+  document.getElementById("count").textContent = shown === cards.length
+    ? `${shown} run${shown === 1 ? "" : "s"}` : `${shown} of ${cards.length} runs`;
+}
+search.addEventListener("input", filter); filter();
+</script>
+</body>
+</html>

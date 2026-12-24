@@ -77,6 +77,7 @@ The same steps as single commands, for scripts or for picking up a run later:
 .venv/bin/m2m follow "What if it is twice as heavy?"    # a follow-up question, one model call
 .venv/bin/m2m explore --open         # an interactive page with sliders, no model call
 .venv/bin/m2m runs                   # list your runs
+.venv/bin/m2m gallery --open         # one page with all of them, no model call
 ```
 
 A comparison adds `compare-<name>-<values>.png` (one curve per value) and `.gif`
@@ -93,16 +94,21 @@ change. If the run cannot answer, you get a command to try instead.
 Play, pause and scrub the system, move a slider to change a parameter, and watch the
 numbers and a graph follow. Grey in the graph is the run's own values.
 
-- The page solves nothing itself. Python solves every slider position first (9 values
-  each for up to 3 parameters), so expect a few seconds, or up to about a minute for
-  field lines, 2D fields and gases. After 45 s it stops and offers the values it has.
+- The page solves nothing itself. Python solves every slider position first, so expect a
+  few seconds, or up to about a minute for slow systems. After 45 s it stops and offers
+  the values it has.
+- Up to 3 sliders work together: every combination is solved, with 5 to 9 values each,
+  as far as about 35 s allows. For slow systems (2D fields, gases) moving one slider puts
+  the others back. The page says which of these applies.
 - `m2m explore k=1..5` or `m2m explore k=1,2,5 m=1..3` picks the sliders yourself.
-  One parameter changes at a time.
-- A value whose solution fails an accuracy check is left out, and the page says so. If
+- A value or combination whose solution fails an accuracy check is left out, and the page says so. If
   only a formula stops matching, such as a small-angle period at a large angle, the
   motion is shown with a note.
-- It is one file that works offline, 0.1 to 12 MB. The run's own pictures and
+- It is one file that works offline, 0.1 to about 20 MB. The run's own pictures and
   videos show up in it while they sit in the same folder.
+
+**`gallery`** writes `runs/ask/index.html`: a card for each run with its picture, question
+and links, and a search box. Once that file exists, every later run adds itself.
 
 Any other `change` makes a new run and leaves the first one alone. With new values, every number is
 recomputed and the checks run again; the wording stays, and `answer.md` says
@@ -129,13 +135,14 @@ higher level cannot disagree with a lower one.
 
 ### Where the physics comes from
 
-The planner picks one of three sources, and every output says which:
+The planner picks one of these sources, and every output says which:
 
 | Label | Source | What the checks prove |
 |---|---|---|
 | **Checked** | A hand-built `phy` model (today: the damped pendulum) | The numbers, and the physics against closed forms, limit cases and conservation laws |
 | **Simulated** | A simulation spec the planner writes for the question | The motion solves the stated equations accurately, and measured values match the stated theory. Not that the equations are the right physics. |
-| **Unchecked** | Nothing moves (e.g. "what does sin(x)/x look like?") | Nothing: text and a plot of the expression, no GIF or video |
+| **Calculated** | A spec without motion: lens rays, forces on a bridge, a circuit | The drawn values are finite and agree with a second route to the same number, e.g. where two rays cross against the lens equation. Not that the formulas are the right physics. |
+| **Unchecked** | There is no system to draw (e.g. "what does sin(x)/x look like?") | Nothing: text and a plot of the expression, no GIF or video |
 
 A **simulation spec** is data, not code: parameters, state variables with
 initial values, the time derivative of each, derived series, quantities to
@@ -184,8 +191,16 @@ along the same random path gives the same motion. See
 optional camera angle; see
 [`magnetic_bottle.json`](examples/plans/magnetic_bottle.json) and
 [`spinning_top.json`](examples/plans/spinning_top.json). `turn` swings the camera
-slowly round during the run, which shows depth. The view is orthographic, and items are drawn in list order, so nothing hides
-behind anything else.
+slowly round during the run, which shows depth. Near things hide far ones, and a rod
+through a box disappears inside it. Solid bodies are a `ball`, a `box`, a `cylinder` (also a
+disk, a wheel or a cone) and flat plates (`polygon`), shaded by one light. Everything is cut
+into small pieces and drawn far to near, so where two solids overlap in space the seam is a
+little rough. The view is orthographic, and there are no shadows.
+
+**Still pictures** answer questions where nothing moves by itself. The spec has
+parameters and formulas but no equations of motion, and the plot is the drawn system
+instead of a curve. There is no GIF; the video compares cases and `explore` moves the
+sliders. See [`converging_lens.json`](examples/plans/converging_lens.json).
 
 **Fields of force and flow** are `vectors`: a grid of arrows for an electric field,
 a wind or a current, which can follow the bodies that cause it. Longer means
@@ -195,16 +210,23 @@ same kind of field as field lines, traced from the charges that make it; see
 [`like_charges.json`](examples/plans/like_charges.json). Lines show the shape of a
 field, not its exact strength. Both are for 2D scenes only.
 
-Scene items are particles (with trails), rods, springs, arrows, circles,
+Scene items are particles (with trails), rods, springs, arrows, solid boxes and polygons, circles,
 turning disks, anchors, live text, swarms, grids of vectors, field lines, curves (a string, a wave) and heatmaps (a
 field as colour). Their positions are expressions of the
 simulated state, so the GIF (matplotlib) and the video and explainer (Manim)
 draw every frame from the same solved arrays.
 
+**Solid shapes** in 2D are a `box` (centre, size and turn), a `ball` or a `polygon` (its
+corners), for blocks, wheels, ramps, planks and walls. They hide what is listed before them. Particles,
+arrows, rods, springs, circles and solid shapes can carry a `label`: it sits beside the
+item (an arrow's at its tip), or inside a shape that has room, and moves aside
+for arrows, bodies and other labels. See
+[`block_on_ramp.json`](examples/plans/block_on_ramp.json).
+
 The **figure** need not be a curve over time. It can also be a sweep (the
 simulation repeated for up to 40 values of a parameter, e.g. a resonance curve),
-one series against another (a phase portrait), a histogram over a swarm, or a
-field at several times. In a sweep, values whose checks fail are left out and
+one series against another (a phase portrait), a histogram over a swarm, a
+field at several times, or the scene itself at one moment. In a sweep, values whose checks fail are left out and
 the figure says how many; the comparison with theory is the drawn curve. See
 [`swing_resonance.json`](examples/plans/swing_resonance.json).
 

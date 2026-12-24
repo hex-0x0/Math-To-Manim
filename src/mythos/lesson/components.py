@@ -38,6 +38,8 @@ from manim import (
     linear,
 )
 
+from phy.scene import ON_DARK
+
 BG = "#111111"
 INK = "#F2F2F2"
 MUTED = "#9A9A9A"
@@ -327,10 +329,6 @@ def rig(scene: Scene, cap: Captions, beat: dict, data, meta):
     scene.play(FadeOut(VGroup(ceiling, group, rod, bob, live, tip)), run_time=0.5)
 
 
-#: phy.scene colours that are too dark on the black background.
-_ON_DARK = {"#0072B2": "#4FA3E0", "#888888": "#A0A0A0", "#DDDDDD": INK}
-
-
 #: Dark-centred version of the signed map, so "zero" is not a glaring white sheet.
 _MAPS_ON_DARK = {"diverging": "berlin", "sequential": "inferno"}
 
@@ -443,10 +441,11 @@ def _write(text: str, size: int, at) -> np.ndarray:
 def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: float = 12.4,
             height: float = 6.0, view: list | None = None) -> list:
     """The scene's items as mobjects that follow ``clock``, fitted into one area."""
-    from manim import Circle
+    from manim import Circle, VMobject
 
-    from phy.scene import (TYPES, drawn_lines, drawn_vectors, label_moments, place_labels, sample,
-                           spring_points, trail)
+    from phy.solid import paint
+    from phy.scene import (TYPES, drawn_lines, drawn_vectors, label_anchor, label_moments,
+                           label_offsets, label_shown, sample, solid_fill, spring_points, trail)
 
     t_all = data["t"]
     arrays = {k.removeprefix("scene."): v for k, v in data.items() if k.startswith("scene.")}
@@ -460,33 +459,39 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
         xy = (np.asarray(xy, dtype=float) - centre) * scale
         return origin + np.concatenate([xy, np.zeros((*xy.shape[:-1], 1))], axis=-1)
 
-    # Labels: their shapes, and where each goes so that they do not cover one another.
+    def middled(text):
+        points = _write(text, letters - 2, 0.0)
+        return points - (points.min(axis=0) + points.max(axis=0)) / 2
+
+    # Where each label goes, so that they do not cover one another.
     moments = label_moments(t_all)
-    tags, dots, others = {}, {}, []
-    for i, item in enumerate(look["items"]):
-        if item["type"] not in ("particle", "text"):
-            continue
-        path = m(np.stack([np.interp(moments, t_all, arrays[f"{i}.at_{axis}"]) for axis in "xy"],
-                          axis=-1))[:, :2]
-        if item["type"] == "text":
-            size = np.ptp(_write(str(arrays[f"{i}.text"][0]), letters, 0.0), axis=0)[:2]
-            others.append((path + [size[0] / 2, 0], size))
-            continue
-        dots[i] = 0.05 + 0.011 * item["size"]
-        others.append((path, np.full(2, 2 * dots[i])))
-        if item.get("label"):
-            tag = _write(item["label"], letters - 2, 0.0)
-            tags[i] = tag - (tag.min(axis=0) + tag.max(axis=0)) / 2, path
-    if tags:
-        found = place_labels(np.array([path for _, path in tags.values()]),
-                             np.array([np.ptp(tag, axis=0)[:2] for tag, _ in tags.values()]),
-                             np.array([0.7 * dots[i] + 0.03 for i in tags]), others,
-                             [origin[0] - width / 2, origin[0] + width / 2,
-                              origin[1] - height / 2, origin[1] + height / 2])
-        tags = {i: (tag, offsets) for (i, (tag, _)), offsets in zip(tags.items(), found)}
+    found = label_offsets(
+        look, arrays, t_all, to_page=lambda p: m(p)[..., :2], scale=scale,
+        measure=lambda text: np.ptp(_write(text, letters, 0.0), axis=0)[:2],
+        dot=lambda item: 0.1 + 0.022 * item["size"], gap=lambda item: 0.065 + 0.0077 * item["size"],
+        frame=[origin[0] - width / 2, origin[0] + width / 2,
+               origin[1] - height / 2, origin[1] + height / 2])
+
+    def painted(group) -> None:
+        """Draw a 3D scene's objects, far to near, as the flat shapes of ``group``. Shapes are
+        used again, never replaced: Manim would leave the old ones on the screen."""
+        layers = paint(bright, arrays, t_all, clock.get_value(), head=0.28 / scale,
+                       span=max(x1 - x0, y1 - y0),
+                       dot=lambda item: (0.05 + 0.011 * item["size"]) / scale)
+        while len(group) < len(layers):
+            group.add(VMobject())
+        for shape, ((how, color, wide, opacity), paths) in zip(group, layers):
+            filled = how == "fill"
+            corners = [m(np.concatenate([p, p[:1]]) if filled else p) for p in paths]
+            shape.set_points(np.concatenate([_edges(c) for c in corners]))
+            shape.set_stroke(color, 1.6 * wide, opacity).set_fill(color, opacity if filled else 0)
+        for shape in group[len(layers):]:
+            shape.clear_points()
 
     def make(i, item) -> list:
-        kind, c = item["type"], _ON_DARK.get(item["color"], item["color"])
+        if "camera" in look and item["type"] != "text":
+            return []
+        kind, c = item["type"], ON_DARK.get(item["color"], item["color"])
         own = [v for k, v in arrays.items() if k.split(".")[0] == str(i)]
         moving = any((v[1:] != v[:-1]).any() for v in own)
 
@@ -506,7 +511,7 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
         if kind == "heatmap":
             return [_heatmap(item, arrays[f"{i}.value"], t_all, clock, m, scale)]
         if kind == "particle":
-            dot = Circle(radius=dots[i]).points
+            dot = Circle(radius=0.05 + 0.011 * item["size"]).points
 
             def path():
                 past = m(np.stack(trail(item, arrays, i, t_all, clock.get_value()), axis=-1))
@@ -515,19 +520,12 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
             parts = [filled(lambda: dot + m(P("at")))]
             if item["trail"] > 0:
                 parts.insert(0, line(path, 3, stroke_opacity=0.45))
-            if i in tags:
-                tag, offsets = tags[i]
-                moving = moving or bool((offsets != offsets[0]).any())
-
-                def aside():
-                    return np.array([*(np.interp(clock.get_value(), moments, line)
-                                       for line in offsets.T), 0.0])
-
-                parts.append(filled(lambda: tag + aside() + m(P("at")), outline=True))
             return parts
         if kind in ("rod", "spring"):
+            if kind == "rod" and item.get("dashed"):
+                shares = np.linspace(0, 1, 40).reshape(-1, 2, 1)
+                return [line(lambda: _edges(m(P("from") + shares * (P("to") - P("from")))), 3)]
             if kind == "rod":
-                c = "#BBBBBB"
                 return [line(lambda: _edges(m([P("from"), P("to")])), 4)]
             wide = 0.025 * max(x1 - x0, y1 - y0)
             return [line(lambda: _edges(m(np.stack(spring_points(P("from"), P("to"), width=wide),
@@ -535,6 +533,12 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
         if kind == "arrow":
             return [filled(lambda: _arrows(m([P("from")]), np.array([[*P("vector"), 0.0]]) * scale,
                                            0.025, 0.28))]
+        if kind == "polygon":
+            def outline():
+                corners = np.stack([now("x"), now("y")], axis=-1)
+                return _edges(m(np.concatenate([corners, corners[:1]])))
+
+            return [line(outline, 3, fill_color=solid_fill(c, BG), fill_opacity=1)]
         if kind == "vectors":
             def grid():
                 tails, v = drawn_vectors(item, arrays, i, t_all, clock.get_value())
@@ -584,14 +588,45 @@ def _system(look: dict, data, clock: ValueTracker, origin=UP * 0.45, width: floa
 
         return [filled(words, outline=True)]
 
-    return [mob for i, item in enumerate(look["items"]) for mob in make(i, item)]
+    def tag(i, offsets):
+        item = look["items"][i]
+        letters_ = middled(item["label"])
+        anchor, shown = label_anchor(item, arrays, i)[0], label_shown(item, arrays, i, look["view"])
+        steady = all((v == v[0]).all() for v in (offsets, anchor, shown))
+
+        def points():
+            when = clock.get_value()
+            if not shown[min(np.searchsorted(t_all, when), len(shown) - 1)]:
+                return np.empty((0, 3))
+            aside = [np.interp(when, moments, line) for line in offsets.T]
+            return letters_ + [*aside, 0.0] + m([np.interp(when, t_all, line) for line in anchor.T])
+
+        return _live(points, not steady, outline=True, stroke_width=0, fill_opacity=1,
+                     fill_color=ON_DARK.get(item["color"], item["color"]))
+
+    space = []
+    if "camera" in look:
+        bright = look | {"items": [item | {"color": ON_DARK.get(item["color"], item["color"])}
+                                   for item in look["items"]]}
+        space = [VGroup()]
+        painted(space[0])
+        if not look.get("still"):
+            space[0].add_updater(painted)
+    return space + [mob for i, item in enumerate(look["items"]) for mob in make(i, item)] + [
+        tag(i, offsets) for i, offsets in found.items()]
 
 
 def _play_systems(scene: Scene, cap: Captions, beat: dict, clock: ValueTracker, mobs: list,
-                  t_end: float):
+                  t_end: float, still: bool = False):
     """Run the clock over ``mobs``, with the time shown top right."""
     from manim import Group
 
+    if still:  # a picture: time to look at it, and no clock
+        scene.play(*[FadeIn(mob) for mob in mobs], run_time=0.8)
+        cap.set(beat.get("caption"))
+        scene.wait(float(beat.get("duration") or min(max(float(beat.get("t_max") or 5.0), 4.0), 8.0)))
+        scene.play(FadeOut(Group(*mobs)), run_time=0.5)
+        return
     # Never play past the end of the simulation (the picture would just freeze).
     t_max = min(float(beat.get("t_max") or 10.0), t_end)
     speed = float(beat.get("speed", 1.0))
@@ -658,7 +693,7 @@ def sim(scene: Scene, cap: Captions, beat: dict, data, meta):
             mobs = _system(look, data, clock, LEFT * 3.4 + UP * 0.35, 6.6, 6.0)
             mobs += _live_plot(beat["plot"], data, meta, clock, t_max, RIGHT * 3.6 + UP * 0.1,
                                5.6, 3.8)
-    _play_systems(scene, cap, beat, clock, mobs, t_end)
+    _play_systems(scene, cap, beat, clock, mobs, t_end, look.get("still", False))
 
 
 def compare(scene: Scene, cap: Captions, beat: dict, data, meta):
@@ -683,7 +718,8 @@ def compare(scene: Scene, cap: Captions, beat: dict, data, meta):
         mobs += [name, *_system(system["scene"], own, clock, middle + DOWN * 0.2, width - 0.3,
                                 height - 0.6, view)]
     _play_systems(scene, cap, beat, clock, mobs,
-                  min(float(arrays[f"{k}.t"][-1]) for k in range(count)))
+                  min(float(arrays[f"{k}.t"][-1]) for k in range(count)),
+                  all(s["scene"].get("still") for s in systems))
 
 
 def chart(scene: Scene, cap: Captions, beat: dict, data, meta):

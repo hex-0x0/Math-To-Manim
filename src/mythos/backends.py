@@ -200,5 +200,6 @@ def _raise_for_failure(completed: subprocess.CompletedProcess, cmd: list[str]) -
     raise RuntimeError(
         f"Mythos model command failed (exit {completed.returncode})\n"
         f"command: {cmd[0]}\n"
-        f"stderr:\n{completed.stderr[-4000:]}"
+        f"stdout:\n{(completed.stdout or '')[-2000:]}\n"  # Claude gives its reason here
+        f"stderr:\n{(completed.stderr or '')[-4000:]}"
     )

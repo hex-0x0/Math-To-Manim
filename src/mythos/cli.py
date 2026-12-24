@@ -318,6 +318,22 @@ def _cmd_explore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_gallery(args: argparse.Namespace) -> int:
+    from mythos.lesson import gallery
+    from mythos.lesson.runner import default_ask_dir
+
+    try:
+        path = gallery.write(default_ask_dir())
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from None
+    print(f"{'gallery':<10} {path}")
+    if args.open:
+        import webbrowser
+
+        webbrowser.open(path.resolve().as_uri())
+    return 0
+
+
 def _cmd_follow(args: argparse.Namespace) -> int:
     from mythos.lesson.runner import AskRunner
 
@@ -497,6 +513,11 @@ def build_parser() -> argparse.ArgumentParser:
     runs.add_argument("--limit", type=int, default=20)
     runs.add_argument("--film", action="store_true", help="list film runs instead (JSON)")
     runs.set_defaults(func=_cmd_runs)
+
+    gallery = sub.add_parser(
+        "gallery", help="One page with every ask run; later runs add themselves (no model call)")
+    gallery.add_argument("--open", action="store_true", help="open it in the browser")
+    gallery.set_defaults(func=_cmd_gallery)
 
     doctor = sub.add_parser(
         "doctor", help="Preflight: configuration, backend auth, toolchain")

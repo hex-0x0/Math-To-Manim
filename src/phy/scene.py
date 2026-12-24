@@ -1,6 +1,6 @@
 """What the physical system looks like while it moves.
 
-A scene is a list of drawing items (particles, rods, springs, arrows, circles,
+A scene is a list of drawing items (particles, rods, springs, arrows, boxes, polygons, circles,
 turning disks, anchors, curves, heatmaps, grids of vectors, field lines and live text) whose positions are expressions of the
 simulated series, the parameters and ``t``. :func:`evaluate` turns a scene and
 a result into plain arrays. :func:`animate` draws them with matplotlib (GIF or
@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 
+from phy import solid as solids
 from phy.fields import Space
 from phy.swarm import Crowd
 from phy.sim import SpecError, compile_expr, on_grid, parse
@@ -27,6 +28,10 @@ TYPES = {
     "arrow": ("from", "vector"),
     "circle": ("center",),
     "disk": ("center",),
+    "box": ("at",),
+    "polygon": (),
+    "ball": ("center",),
+    "cylinder": ("from", "to"),
     "anchor": ("at",),
     "text": ("at",),
     "curve": (),
@@ -36,10 +41,17 @@ TYPES = {
     "vectors": (),
     "lines": (),
 }
-#: Okabe-Ito, colour-blind safe; light variants for dark backgrounds are in the Manim beat.
+#: Okabe-Ito, colour-blind safe.
 COLORS = {"blue": "#0072B2", "orange": "#E69F00", "green": "#009E73", "red": "#D55E00",
           "purple": "#CC79A7", "sky": "#56B4E9", "yellow": "#F0E442", "grey": "#888888",
           "white": "#DDDDDD"}
+#: Brighter stand-ins for the ones that are hard to read on a dark background.
+ON_DARK = {"#0072B2": "#4FA3E0", "#009E73": "#2FC79A", "#D55E00": "#F2724B",
+           "#888888": "#A0A0A0", "#DDDDDD": "#F2F2F2", "#444444": "#BBBBBB"}
+#: The same for the white background of the GIF.
+ON_LIGHT = {"#F0E442": "#B3A100", "#DDDDDD": "#9A9A9A"}
+#: A plain rod, in no colour of its own.
+ROD = "#444444"
 #: Heatmap colour maps: signed values around zero, and amounts from low to high.
 MAPS = {"diverging": "RdBu_r", "sequential": "inferno"}
 #: Points per curve that has its own parameter s.
@@ -51,6 +63,8 @@ VECTOR_COUNT, MAX_VECTORS = 16, 900
 #: Field lines: at most this many, the steps each takes both ways from its start, how many
 #: steps cross the area, and the moments at which moving ones are traced.
 MAX_LINES, LINE_STEPS, STEPS_ACROSS, LINE_MOMENTS = 40, 150, 100, 400
+#: Corners of a polygon at most, and how much of its colour fills a solid shape.
+MAX_CORNERS, FILL = 40, 0.35
 #: Moments at which the places of the labels are chosen.
 LABEL_MOMENTS = 240
 SIZES = {"s": 5, "m": 9, "l": 14}
@@ -120,6 +134,22 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                 errors.append(f'{where}: a curve needs "s": [lo, hi], or fields on a grid of x only')
             for key in ("x", "y", "z") if solid else ("x", "y"):
                 need(f"{where}.{key}", item.get(key, 0 if key == "z" else ""), {"s"} if own else {*fields, *axes})
+        if kind == "polygon":
+            points, size = item.get("points"), 3 if solid else 2
+            if not (isinstance(points, list) and 3 <= len(points) <= MAX_CORNERS
+                    and all(isinstance(p, list) and len(p) == size for p in points)):
+                errors.append(f"{where}.points must be 3 to {MAX_CORNERS} corners, each "
+                              + ("[x, y, z]" if solid else "[x, y]"))
+            else:
+                for k, point in enumerate(points):
+                    for axis, text in zip("xyz", point):
+                        need(f"{where}.points[{k}].{axis}", text, own_body)
+        if kind == "box" and not {"width", "height"} <= set(item):
+            errors.append(f"{where}: box needs a width and a height")
+        if solid and kind in ("box", "cylinder"):
+            solids.check(where, kind, item, lambda at, text: need(at, text, own_body), errors)
+        if kind == "cylinder" and not solid:
+            errors.append(f"{where}: a cylinder is for 3D scenes; use a box in two dimensions")
         if solid and kind in ("heatmap", "disk", "anchor"):
             errors.append(f"{where}: a 3D scene cannot draw a {kind}")
         if kind == "floor":
@@ -149,10 +179,10 @@ def check_scene(scene: Any, names: set[str], *, fields: Any = (), axes: Any = ()
                 for point in _points(item.get(key)) or ():
                     for text in point:
                         need(f"{where}.{key}", text)
-        for key in ("radius", "angle", "scale"):
+        for key in ("radius", "angle", "scale", "width", "height"):
             if key in item:
                 need(f"{where}.{key}", item[key], own_body)
-        if kind in ("circle", "disk") and "radius" not in item:
+        if kind in ("circle", "disk", "ball") and "radius" not in item:
             errors.append(f"{where}: {kind} needs a radius")
         if kind == "text":
             text = item.get("text")
@@ -309,11 +339,15 @@ def drawn_lines(arrays: dict[str, np.ndarray], i: int, t: np.ndarray, when: floa
 
 
 def place_labels(anchors: np.ndarray, sizes: np.ndarray, gap: np.ndarray, others: list[tuple],
-                 frame: list[float]) -> np.ndarray:
+                 frame: list[float], inside: Any = None,
+                 also: list[list[tuple]] | None = None, shown: Any = None) -> np.ndarray:
     """Where each label's centre goes, from its body, as (labels, moments, 2).
 
     ``anchors`` are the bodies (labels, moments, 2), ``sizes`` the labels' widths and heights
-    and ``gap`` the distance each keeps. A label takes the corner of its body that covers
+    and ``gap`` the distance each keeps, one number or one per axis. Labels marked ``inside``
+    may also sit on the middle of their body, and ``also`` holds more to keep clear of, for
+    each label its own, with a weight. Moments when a label is not ``shown`` (labels, moments) do not
+    count. A label takes the corner of its body that covers
     least of ``others`` (centres, size), of the labels before it and of the space outside
     ``frame``, and changes corner only when that saves more than a moment of overlap.
     """
@@ -322,14 +356,18 @@ def place_labels(anchors: np.ndarray, sizes: np.ndarray, gap: np.ndarray, others
     lo, hi = np.array(frame[::2]), np.array(frame[1::2])
     for k, (body, size) in enumerate(zip(anchors, sizes)):
         corners = np.array([[1, 1], [1, -1], [-1, 1], [-1, -1], [0, 1], [0, -1]], dtype=float)
+        if inside is not None and inside[k]:
+            corners = np.concatenate([[[0.0, 0.0]], corners])
         offsets = corners * (size / 2 + gap[k] * np.where(corners[:, :1] == 0, 1.4, 1.0))
         places = offsets[:, None, :] + body[None]
         cost = np.zeros(places.shape[:2]) + 0.01 * np.arange(len(corners))[:, None]
-        for centre, other in others:
+        for centre, other, *weight in [*others, *(also[k] if also else ())]:
             shared = np.clip((size + other) / 2 - np.abs(places - centre), 0, np.minimum(size, other))
-            cost += shared.prod(axis=-1) / size.prod()
+            cost += shared.prod(axis=-1) / size.prod() * (weight[0] if weight else 1.0)
         outside = np.maximum(lo - (places - size / 2), 0) + np.maximum(places + size / 2 - hi, 0)
         cost += (outside / size).sum(axis=-1)
+        if shown is not None:
+            cost *= shown[k]
         # Best sequence of corners, each change costing as much as a few covered moments.
         total, came = cost[:, 0], []
         for now in cost.T[1:]:
@@ -383,10 +421,8 @@ def share_scales(groups) -> None:
 
 
 def trail(item: dict, arrays: dict[str, np.ndarray], i: int, t: np.ndarray, when: float):
-    """Where a particle has been lately, as it looks from the camera at this moment."""
+    """Where a particle in a flat scene has been lately."""
     mask = (t >= when - item["trail"]) & (t <= when)
-    if "camera" in item:  # it turns, so the past must be projected afresh
-        return _Camera(item["camera"], when / t[-1])(*arrays[f"{i}.path"][mask].T)
     return arrays[f"{i}.at_x"][mask], arrays[f"{i}.at_y"][mask]
 
 
@@ -395,7 +431,9 @@ def is_3d(scene: dict) -> bool:
     return any(isinstance(item, dict) and (
         item.get("type") == "floor" or "z" in item
         or any(isinstance(item.get(k), list) and len(item[k]) == 3
-               for k in (*TYPES.get(item.get("type"), ()), "at"))) for item in scene["items"])
+               for k in (*TYPES.get(item.get("type"), ()), "at"))
+        or item.get("type") == "polygon" and isinstance(item.get("points"), list)
+        and any(isinstance(p, list) and len(p) == 3 for p in item["points"])) for item in scene["items"])
 
 
 class _Camera:
@@ -405,6 +443,7 @@ class _Camera:
         """``progress`` through the run, 0 to 1, is how far a turning camera has got."""
         look = CAMERA | look
         a, e = np.radians(look["azimuth"] + look["turn"] * progress), np.radians(look["elevation"])
+        # As solids.directions, but for many moments at once.
         self.right = (-np.sin(a), np.cos(a), 0.0)
         self.up = (-np.sin(e) * np.cos(a), -np.sin(e) * np.sin(a), np.cos(e))
 
@@ -479,11 +518,14 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
         meta = {"type": kind, "color": COLORS[item.get("color", "blue")],
                 "label": item.get("label"), "size": SIZES.get(item.get("size", "m"), 9),
                 "trail": float(item.get("trail", 0.0)), "dashed": bool(item.get("dashed"))}
+        if kind == "rod" and "color" not in item:
+            meta["color"] = ROD
+        world = []  # a 3D item's own places, before they are seen from anywhere
         for key in TYPES[kind]:
             point = [arr(text) for text in item[key]]
             if camera and kind != "text":
+                world.append(np.stack(point, axis=1))
                 if turning and meta["trail"] > 0:
-                    arrays[f"{i}.path"] = np.stack(point, axis=1)
                     meta["camera"] = look
                 point = camera(*point)
             arrays[f"{i}.{key}_x"], arrays[f"{i}.{key}_y"] = point
@@ -491,25 +533,63 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
             scale = arr(item.get("scale", 1))
             arrays[f"{i}.vector_x"] *= scale
             arrays[f"{i}.vector_y"] *= scale
-        if kind in ("circle", "disk"):
+            if camera:
+                world[1] = world[0] + world[1] * scale[:, None]
+        if kind in ("circle", "disk", "ball"):
             arrays[f"{i}.radius"] = arr(item["radius"])
         if kind == "disk":
             arrays[f"{i}.angle"] = arr(item.get("angle", 0))
+        if camera and kind in ("polygon", "box", "cylinder"):
+            def number(key, default):
+                value = item.get(key, default) if isinstance(key, str) else \
+                    item.get(key[0], {key[1]: default})[key[1]]
+                return arr(value)
+
+            places = world or [np.stack([arr(v) for v in p], axis=1) for p in item["points"]]
+            vectors, meta["shape"] = solids.build(kind, item, places, number)
+            corners = np.array(meta["shape"]["mix"]) @ vectors
+            arrays[f"{i}.world"] = vectors.astype(np.float32)
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = camera(*np.moveaxis(corners, 2, 0))
+            meta["type"] = "polygon"
+        elif world:
+            arrays[f"{i}.world"] = np.stack(world, axis=1).astype(np.float32)
+        if kind == "polygon" and not camera:
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = (
+                np.stack([arr(p[k]) for p in item["points"]], axis=1) for k in range(2))
+        if kind == "ball" and not camera:  # drawn as a round polygon
+            x, y, r = (arrays.pop(f"{i}.{key}")[:, None] for key in ("center_x", "center_y", "radius"))
+            turn = 2 * np.pi * np.arange(48) / 48
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = x + r * np.cos(turn), y + r * np.sin(turn)
+            meta["type"] = "polygon"
+        if kind == "box" and not camera:  # drawn as the polygon of its corners
+            x, y = arrays.pop(f"{i}.at_x"), arrays.pop(f"{i}.at_y")
+            w, h, a = arr(item["width"]) / 2, arr(item["height"]) / 2, arr(item.get("angle", 0))
+            arrays[f"{i}.x"], arrays[f"{i}.y"] = (
+                np.stack([start + sx * w * along_w + sy * h * along_h
+                          for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))], axis=1)
+                for start, along_w, along_h in ((x, np.cos(a), -np.sin(a)), (y, np.sin(a), np.cos(a))))
+            meta["type"] = "polygon"
         if kind == "curve":
             line = [along(item.get(key, 0), item["s"]) if "s" in item
                     else on_grid(item.get(key, 0), env, space, n).astype(np.float32)
                     for key in (("x", "y", "z") if camera else ("x", "y"))]
+            if camera:
+                arrays[f"{i}.world"] = np.stack(line, axis=-1)
             arrays[f"{i}.x"], arrays[f"{i}.y"] = camera(*line) if camera else line
         if kind == "swarm":
             point = [on_grid(text, env, space, n)[:, slice(*item.get("bodies", (None, None)))]
                      .astype(np.float32) for text in item["at"]]
+            if camera:
+                arrays[f"{i}.world"] = np.stack(point, axis=-1)
             arrays[f"{i}.x"], arrays[f"{i}.y"] = camera(*point) if camera else point
         if kind == "floor":  # drawn as a thin grey curve
             x, y = _floor_path(float(item["size"]))
             z = arr(item.get("z", 0))[:, None]
             arrays[f"{i}.x"], arrays[f"{i}.y"] = (np.broadcast_to(v, (n, len(x))).astype(np.float32)
                                                   for v in camera(x[None, :], y[None, :], z))
-            meta |= {"type": "curve", "color": COLORS["grey"], "thin": True}
+            arrays[f"{i}.world"] = np.stack([np.broadcast_to(v, (n, len(x))) for v in (x, y, z)],
+                                            axis=-1).astype(np.float32)
+            meta |= {"type": "curve", "color": COLORS["grey"], "thin": True, "floor": True}
         if kind == "heatmap":
             v = on_grid(item["value"], env, space, n).astype(np.float32)
             v = v if v.ndim == 3 else v[:, None, :]
@@ -553,12 +633,25 @@ def evaluate(scene: dict, env: dict[str, Any], n: int,
         view = _fit_waves(scene["view"], scene, arrays)
     else:
         view = bounds(items, arrays)
+    if camera:
+        for i, item in enumerate(items):
+            if "shape" in item:
+                corners = np.array(item["shape"]["mix"]) @ arrays[f"{i}.world"]
+                item["shape"]["cells"] = solids.cells(corners, item["shape"]["faces"],
+                                                      max(view[1] - view[0], view[3] - view[2]))
+    if camera:
+        for i, item in enumerate(items):
+            if item.get("label") and item["type"] in ("particle", "ball", "arrow"):
+                arrays[f"{i}.hidden"] = solids.hidden(CAMERA | look, items, arrays, i, env["t"],
+                                                      max(view[1] - view[0], view[3] - view[2]))
     if camera:  # text sits at a fraction of the picture, since its plane is not x, y
         for i, item in enumerate(items):
             if item["type"] == "text":
                 for key, lo, hi in (("at_x", *view[:2]), ("at_y", *view[2:])):
                     arrays[f"{i}.{key}"] = lo + arrays[f"{i}.{key}"] * (hi - lo)
-    return {"items": items, "view": [float(v) for v in view]}, arrays
+    still = all((v == v[:1]).all() for v in arrays.values())
+    seen = {"camera": {k: float(v) for k, v in (CAMERA | look).items()}} if camera else {}
+    return {"items": items, "view": [float(v) for v in view], "still": still} | seen, arrays
 
 
 def _fit_waves(view: list[float], scene: dict, arrays: dict[str, np.ndarray]) -> list[float]:
@@ -579,7 +672,7 @@ def bounds(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
     """A view that holds everything the scene draws, at every moment."""
     xs, ys = [], []
     for i, item in enumerate(items):
-        if item["type"] in ("curve", "swarm"):
+        if item["type"] in ("curve", "swarm", "polygon"):
             xs.append(arrays[f"{i}.x"])
             ys.append(arrays[f"{i}.y"])
         if item["type"] == "heatmap":
@@ -589,7 +682,7 @@ def bounds(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
             xs.append(np.array(item["extent"][0]))
             ys.append(np.array(item["extent"][1]))
         if "camera" in item:  # an old trail swings round with the picture
-            path = arrays[f"{i}.path"]
+            path = arrays[f"{i}.world"][:, 0]
             for progress in np.linspace(0, 1, 13):
                 x, y = _Camera(item["camera"], progress)(*path[:1 + int(progress * len(path))].T)
                 xs.append(x)
@@ -601,7 +694,7 @@ def bounds(items: list[dict], arrays: dict[str, np.ndarray]) -> list[float]:
             if item["type"] == "arrow" and key == "from":
                 xs += [x + arrays[f"{i}.vector_x"]]
                 ys += [y + arrays[f"{i}.vector_y"]]
-            if item["type"] in ("circle", "disk"):
+            if item["type"] in ("circle", "disk", "ball"):
                 r = np.abs(arrays[f"{i}.radius"])
                 xs += [x - r, x + r]
                 ys += [y - r, y + r]
@@ -651,41 +744,106 @@ def label_moments(t: np.ndarray) -> np.ndarray:
     return np.linspace(t[0], t[-1], LABEL_MOMENTS)
 
 
-def _label_places(ax, artists: list, arrays: dict[str, np.ndarray], t: np.ndarray,
-                  view: list[float]) -> dict[int, list[tuple]]:
-    """For each labelled particle, the x and y offsets of its label over time."""
-    ax.apply_aspect()
-    per_dot = np.abs(np.diff(ax.transData.inverted().transform([[0, 0], [1, 1]]), axis=0))[0]
-    per_point = per_dot * ax.figure.dpi / 72
+def label_anchor(item: dict, arrays: dict[str, np.ndarray], i: int
+                 ) -> tuple[np.ndarray, np.ndarray] | None:
+    """What an item's label belongs to: a point over time (n, 2), and how far the item
+    reaches from it. None for items that take no label."""
+    def pair(key):
+        return np.stack([arrays[f"{i}.{key}_x"], arrays[f"{i}.{key}_y"]], axis=-1)
+
+    kind, reach = item["type"], np.zeros(2)
+    if kind == "particle":
+        return pair("at"), reach
+    if kind == "arrow":
+        return pair("from") + pair("vector"), reach
+    if kind in ("rod", "spring"):
+        return (pair("from") + pair("to")) / 2, reach
+    if kind in ("circle", "disk", "ball"):
+        return pair("center"), reach + np.abs(arrays[f"{i}.radius"]).max()
+    if kind == "polygon":
+        corners = np.stack([arrays[f"{i}.x"], arrays[f"{i}.y"]], axis=-1)
+        return corners.mean(axis=1), np.ptp(corners, axis=1).max(axis=0) / 2
+    return None
+
+
+def label_shown(item: dict, arrays: dict[str, np.ndarray], i: int, view: list[float]) -> np.ndarray:
+    """Whether the label is there, over time: an arrow that has shrunk to nothing has none,
+    nor has a thing that is behind something solid."""
+    seen = ~arrays.get(f"{i}.hidden", np.zeros(1, dtype=bool))
+    if item["type"] != "arrow":
+        return seen
+    span = max(view[1] - view[0], view[3] - view[2])
+    return seen & (np.hypot(arrays[f"{i}.vector_x"], arrays[f"{i}.vector_y"]) > 0.01 * span)
+
+
+def label_offsets(look: dict, arrays: dict[str, np.ndarray], t: np.ndarray, *, to_page, scale: float,
+                  measure, dot, gap, frame: list[float], letters_from_middle: bool = True
+                  ) -> dict[int, np.ndarray]:
+    """For each labelled item, its label's offset at each of :func:`label_moments`.
+
+    Everything is in the units of the page: ``to_page`` takes places there, ``scale`` is the
+    page's length of one scene unit, ``measure(text)`` a text's width and height, and
+    ``dot(item)`` and ``gap(item)`` a particle's diameter and a label's distance from it.
+    """
     moments = label_moments(t)
 
-    def path(i):
-        return np.stack([np.interp(moments, t, arrays[f"{i}.at_{axis}"]) for axis in "xy"], -1)
+    def path(places):
+        return to_page(np.stack([np.interp(moments, t, line) for line in places.T], axis=-1))
 
-    def size(text):
-        box = text.get_window_extent()
-        return np.array([box.width, box.height]) * per_dot
-
-    named, others = [], []
-    for i, item, parts in artists:
-        if item["type"] == "particle":
-            others.append((path(i), item["size"] * per_point))
-            if item["label"]:
-                named.append((i, size(parts[2]), 0.6 * item["size"] * per_point.max()))
-        if item["type"] == "text":
-            parts[0].set_text(str(arrays[f"{i}.text"][0]))
-            wide = size(parts[0])
-            others.append((path(i) + wide / 2, wide))
+    named, others, bodies = {}, [], {}
+    for i, item in enumerate(look["items"]):
+        kind = item["type"]
+        if "shape" in item or kind == "ball":  # a label on another solid would seem to name it
+            middle, reach = label_anchor(item, arrays, i)
+            size = np.full((len(t), 2), 2 * reach)
+            if kind != "ball":
+                size = np.stack([np.ptp(arrays[f"{i}.{axis}"], axis=1) for axis in "xy"], axis=-1)
+            size = np.stack([np.interp(moments, t, line) for line in size.T], axis=-1)
+            # Covering a thing that has a name of its own is the worst.
+            bodies[i] = path(middle), 0.8 * scale * size, 20.0 if item.get("label") else 1.0
+        if kind == "text":
+            size = np.asarray(measure(str(arrays[f"{i}.text"][0])))
+            # Live text starts at its place, and sits on it or is centred on it.
+            shift = size / 2 * [1, 0 if letters_from_middle else 1]
+            others.append((path(np.stack([arrays[f"{i}.at_x"], arrays[f"{i}.at_y"]], axis=-1))
+                           + shift, size))
+        if kind == "particle":
+            others.append((path(label_anchor(item, arrays, i)[0]), np.full(2, dot(item))))
+        if kind == "arrow":  # small squares along the shaft
+            tip = label_anchor(item, arrays, i)[0]
+            tail = np.stack([arrays[f"{i}.from_x"], arrays[f"{i}.from_y"]], axis=-1)
+            others += [(path(tail + s * (tip - tail)), np.full(2, 1.5 * gap(item)))
+                       for s in np.linspace(0.05, 0.95, 10)]
+        anchor = label_anchor(item, arrays, i) if item.get("label") else None
+        if anchor:
+            size, reach = np.asarray(measure(item["label"])), scale * anchor[1]
+            fits = kind in ("polygon", "circle", "ball") and bool((size < 0.9 * reach).all())
+            named[i] = path(anchor[0]), size, gap(item) + reach, fits
     if not named:
         return {}
-    found = place_labels(np.array([path(i) for i, *_ in named]), np.array([s for _, s, _ in named]),
-                         np.array([g for *_, g in named]), others, view)
-    return {i: [(moments, line) for line in offsets.T] for (i, *_), offsets in zip(named, found)}
+    return dict(zip(named, place_labels(*(np.array(v) for v in list(zip(*named.values()))[:3]),
+                                        others, frame, [fits for *_, fits in named.values()],
+                                        [[] if named[i][-1] else [b for k, b in bodies.items() if k != i]
+                                         for i in named],
+                                        [np.interp(moments, t, np.broadcast_to(label_shown(
+                                            look["items"][i], arrays, i, look["view"]), t.shape)) > 0
+                                         for i in named])))
+
+
+def solid_fill(color: str, background: str) -> str:
+    """The colour that fills a shape outlined in ``color``. It is opaque: a block hides
+    what is behind it."""
+    mixed = [round(FILL * int(color[k:k + 2], 16) + (1 - FILL) * int(background[k:k + 2], 16))
+             for k in (1, 3, 5)]
+    return "#" + "".join(f"{v:02X}" for v in mixed)
 
 
 def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: list[float]):
     """Set up one system on ``ax``; returns the function that draws it at a time."""
+    from matplotlib.collections import PathCollection
+    from matplotlib.colors import to_rgba
     from matplotlib.patheffects import withStroke
+    from matplotlib.path import Path as MplPath
 
     x0, x1, y0, y1 = view
     ax.set_xlim(x0, x1)
@@ -698,18 +856,22 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
     artists = []
     for i, item in enumerate(meta["items"]):
         c, kind = item["color"], item["type"]
+        if "camera" in meta and kind != "text":
+            continue  # in space, everything is drawn together, far to near
         if kind == "particle":
             path, = ax.plot([], [], color=c, alpha=0.35, lw=1.5)
             dot, = ax.plot([], [], "o", color=c, ms=item["size"], zorder=5)
-            label = ax.text(0, 0, item["label"] or "", fontsize=10, color=c, zorder=6,
-                            ha="center", va="center", path_effects=outline)
-            artists.append((i, item, (path, dot, label)))
+            artists.append((i, item, (path, dot)))
         elif kind in ("rod", "spring"):
-            line, = ax.plot([], [], color="#444444" if kind == "rod" else c,
-                            lw=2.5 if kind == "rod" else 1.6)
+            line, = ax.plot([], [], color=c, lw=2.2 if kind == "rod" else 1.6,
+                            ls="--" if item["dashed"] else "-")
             artists.append((i, item, (line,)))
         elif kind == "arrow":
             artists.append((i, item, [None]))
+        elif kind == "polygon":
+            shape, = ax.fill([0], [0], fc=solid_fill(c, "#FFFFFF"), ec=c, lw=1.8, zorder=2,
+                             joinstyle="round")
+            artists.append((i, item, (shape,)))
         elif kind in ("circle", "disk"):
             ring, = ax.plot([], [], color=c, lw=1.5, ls="--" if item["dashed"] else "-")
             spokes, = ax.plot([], [], color=c, lw=1.0, alpha=0.6)
@@ -747,22 +909,59 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
             txt = ax.text(0, 0, "", fontsize=11, color=c, zorder=6, path_effects=outline)
             artists.append((i, item, (txt,)))
     span = max(x1 - x0, y1 - y0)
-    labels = _label_places(ax, artists, arrays, t, view)
+    ax.apply_aspect()
+    per_dot = np.abs(np.diff(ax.transData.inverted().transform([[0, 0], [1, 1]]), axis=0))[0]
+    per_point = per_dot.max() * ax.figure.dpi / 72
+
+    def measure(text, fontsize=10):
+        ghost = ax.text(0, 0, text, fontsize=fontsize)
+        box = ghost.get_window_extent()
+        ghost.remove()
+        return np.array([box.width, box.height]) * per_dot
+
+    moments = label_moments(t)
+    labels = [(ax.text(0, 0, meta["items"][i]["label"], fontsize=10, color=meta["items"][i]["color"],
+                       zorder=6, ha="center", va="center", path_effects=outline),
+               label_anchor(meta["items"][i], arrays, i)[0],
+               np.broadcast_to(label_shown(meta["items"][i], arrays, i, view), t.shape), offsets)
+              for i, offsets in label_offsets(
+                  meta, arrays, t, to_page=lambda p: p, scale=1.0, measure=measure,
+                  dot=lambda item: item["size"] * per_point,
+                  gap=lambda item: 0.6 * item["size"] * per_point, frame=view,
+                  letters_from_middle=False).items()]
     theta = np.linspace(0, 2 * np.pi, 120)
 
     def P(i, key, when):
         return np.array([at(arrays, f"{i}.{key}_x", t, when), at(arrays, f"{i}.{key}_y", t, when)])
 
+    space = PathCollection([], capstyle="round", joinstyle="round", zorder=2)
+    if "camera" in meta:
+        ax.add_collection(space, autolim=False)
+
+    def draw_space(when):
+        painted = solids.paint(meta, arrays, t, when, dot=lambda item: item["size"] * per_point / 2,
+                               head=0.045 * span, span=span)
+        clear = (0, 0, 0, 0)
+        space.set_paths([MplPath.make_compound_path(*[MplPath(p) for p in paths])
+                         for _, paths in painted])
+        space.set_facecolor([to_rgba(c, a) if how == "fill" else clear for (how, c, _, a), _ in painted])
+        space.set_edgecolor([to_rgba(c, a) for (_, c, _, a), _ in painted])
+        space.set_linewidth([width for (_, _, width, _), _ in painted])
+
     def draw(when):
-        clock.set_text(f"t = {when:.2f}")
+        if "camera" in meta:
+            draw_space(when)
+        clock.set_text("" if meta.get("still") else f"t = {when:.2f}")
+        for text, anchor, shown, offsets in labels:
+            text.set_visible(bool(shown[np.searchsorted(t, when).clip(0, len(t) - 1)]))
+            text.set_position([np.interp(when, t, a) + np.interp(when, moments, o)
+                               for a, o in zip(anchor.T, offsets.T)])
         for i, item, parts in artists:
             kind = item["type"]
             if kind == "particle":
-                path, dot, label = parts
+                path, dot = parts
                 p = P(i, "at", when)
                 dot.set_data([p[0]], [p[1]])
-                if i in labels:
-                    label.set_position(p + [np.interp(when, *line) for line in labels[i]])
                 if item["trail"] > 0:
                     path.set_data(*trail(item, arrays, i, t, when))
             elif kind == "rod":
@@ -795,6 +994,9 @@ def _panel(ax, meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, view: l
             elif kind == "anchor":
                 p = P(i, "at", when)
                 parts[0].set_data([p[0] - 0.06 * span, p[0] + 0.06 * span], [p[1], p[1]])
+            elif kind == "polygon":
+                parts[0].set_xy(np.stack([sample(arrays[f"{i}.{axis}"], t, when)
+                                          for axis in "xy"], axis=-1))
             elif kind in ("curve", "swarm"):
                 parts[0].set_data(sample(arrays[f"{i}.x"], t, when),
                                   sample(arrays[f"{i}.y"], t, when))
@@ -831,24 +1033,20 @@ def animate(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path,
                                 dpi=dpi, title=title, verified=verified, stamp=stamp)
 
 
-def animate_side_by_side(systems: list[tuple], out: Path, *, t_max: float | None = None,
-                         speed: float = 1.0, fps: int = 15, dpi: int = 72,
-                         title: str | None = None, verified: bool | None = True,
-                         stamp: dict | None = None) -> Path:
-    """Several ``(name, meta, arrays, t)`` moving on one clock, drawn to one scale."""
+def _figure(systems: list[tuple], title: str | None, verified: bool | None):
+    """A figure with each ``(name, meta, arrays, t)`` drawn to one scale, and the functions
+    that draw them at a time."""
     import matplotlib
 
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
 
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    times = min((frame_times(t, t_max, speed, fps) for *_, t in systems), key=lambda v: v[-1])
     views = np.array([meta["view"] for _, meta, _, _ in systems])
     view = [views[:, 0].min(), views[:, 1].max(), views[:, 2].min(), views[:, 3].max()]
     metas = [dict(meta, items=[dict(item) for item in meta["items"]]) for _, meta, _, _ in systems]
     share_scales(m["items"] for m in metas)
+    for item in (item for meta in metas for item in meta["items"]):
+        item["color"] = ON_LIGHT.get(item["color"], item["color"])
     aspect = (view[1] - view[0]) / (view[3] - view[2])
     count = len(systems)
     rows, cols = (count, 1) if aspect > 1.8 else (1, count)  # flat scenes stack
@@ -871,6 +1069,39 @@ def animate_side_by_side(systems: list[tuple], out: Path, *, t_max: float | None
     if verified is False:
         fig.text(0.5, 0.5, "UNVERIFIED", ha="center", va="center", fontsize=60, color="red",
                  alpha=0.2, rotation=25)
+    return fig, draws
+
+
+def picture(meta: dict, arrays: dict[str, np.ndarray], t: np.ndarray, out: Path, *,
+            when: float = 0.0, title: str | None = None, notes=(), dpi: int = 130,
+            stamp: dict | None = None) -> Path:
+    """The system at one moment, as a still image."""
+    import matplotlib.pyplot as plt
+
+    fig, draws = _figure([(None, meta, arrays, t)], title, True)
+    draws[0](min(when, float(t[-1])))
+    if notes:
+        fig.text(0.02, 0.02, "\n".join(notes), fontsize=10, va="bottom")
+    out = Path(out)
+    fig.savefig(out, dpi=dpi)
+    plt.close(fig)
+    out.with_suffix(".json").write_text(json.dumps((stamp or {}) | {"kind": "scene", "t": when},
+                                                   indent=1, default=float))
+    return out
+
+
+def animate_side_by_side(systems: list[tuple], out: Path, *, t_max: float | None = None,
+                         speed: float = 1.0, fps: int = 15, dpi: int = 72,
+                         title: str | None = None, verified: bool | None = True,
+                         stamp: dict | None = None) -> Path:
+    """Several ``(name, meta, arrays, t)`` moving on one clock, drawn to one scale."""
+    import matplotlib.pyplot as plt
+    from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
+
+    out = Path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    times = min((frame_times(t, t_max, speed, fps) for *_, t in systems), key=lambda v: v[-1])
+    fig, draws = _figure(systems, title, verified)
 
     def frame(j):
         for draw in draws:

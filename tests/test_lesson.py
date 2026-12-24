@@ -424,9 +424,9 @@ def test_a_quantity_may_use_the_ones_above_it():
         "invariants": SPRING["checks"]["invariants"]}})
 
 
-@pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling", "newtons_cradle",
+@pytest.mark.parametrize("name", ["two_slits", "quantum_tunnelling", "newtons_cradle", "block_on_ramp",
                                   "magnetic_bottle", "maxwell_speeds", "swing_resonance",
-                                  "electric_dipole", "spinning_top", "like_charges",
+                                  "electric_dipole", "spinning_top", "converging_lens", "like_charges",
                                   "magnetorotational_instability"])
 def test_example_simulations_still_pass(name):
     from phy.sim import run
@@ -894,7 +894,8 @@ def test_compared_systems_share_their_scales():
 def test_a_turning_camera_leaves_a_still_body_without_a_trail():
     import numpy as np
 
-    from phy.scene import check_scene, evaluate, trail
+    from phy.scene import check_scene, evaluate
+    from phy.solid import paint
 
     scene = {"camera": {"azimuth": 0, "elevation": 0, "turn": 90}, "items": [
         {"type": "particle", "at": [1, 2, 3], "trail": 10}, {"type": "floor", "size": 1},
@@ -905,8 +906,10 @@ def test_a_turning_camera_leaves_a_still_body_without_a_trail():
     # From along x the picture's horizontal is y; a quarter turn later it is -x.
     assert arrays["0.at_x"][[0, -1]] == pytest.approx([2, -1])
     assert np.allclose(arrays["2.x"][[0, -1]], [[2], [-1]], atol=1e-6)
-    x, y = trail(meta["items"][0], arrays, 0, t, 1.0)
-    assert np.allclose(x, -1) and np.allclose(y, 3)
+    trail = [p for (how, *_, opacity), paths in paint(
+        meta, arrays, t, 1.0, dot=lambda item: 0.1, head=0.1, span=3)
+        if how == "line" and opacity == 0.5 for p in paths]
+    assert trail and np.allclose(np.concatenate(trail), [-1, 3], atol=1e-5)
 
 
 def test_a_sim_beat_may_draw_its_graph():
@@ -997,6 +1000,7 @@ def test_every_kind_of_item_moves_in_manim():
         {"type": "anchor", "at": ["t", 1]}, {"type": "text", "at": [0, 1], "text": "{t:.1f}"},
         {"type": "curve", "s": [0, 1], "x": "s", "y": "s*t"},
         {"type": "vectors", "vector": ["1+t", "X"], "x": [-1, 1], "y": [-1, 1]},
+        {"type": "box", "at": ["t", 0], "width": 1, "height": 1},
         {"type": "rod", "from": [0, 0], "to": [1, 1]}]
     look, arrays = evaluate({"items": items}, {"t": t}, len(t))
     clock = ValueTracker(0.0)
@@ -1007,8 +1011,8 @@ def test_every_kind_of_item_moves_in_manim():
         mob.update()
         assert len(mob.points) and len(mob.points) % 4 == 0 and np.isfinite(mob.points).all()
     changed = [not np.array_equal(a, mob.points) for a, mob in zip(before, mobs)]
-    # Only the rim of the turning disk and the last rod stand still.
-    assert changed.count(False) == 2 and not mobs[-1].get_updaters()
+    # Only the rim of the turning disk and the last rod stand still; the ball's label comes last.
+    assert changed.count(False) == 2 and not mobs[-2].get_updaters()
 
 
 # --------------------------------------------------------------------- #
@@ -1169,13 +1173,14 @@ def test_the_page_holds_every_solved_value(tmp_path):
     own = SPRING["params"]["k"]
     own = own["value"] if isinstance(own, dict) else own
     assert slider["values"] == sorted({1.0, 2.0, 8.0, own}) and not slider["leftOut"]
-    assert slider["systems"][slider["values"].index(own)] == 0
-    t = np.linspace(0, data["tMax"], 1500)
+    systems = [data["grid"][str(k)] for k in range(len(slider["values"]))]
+    assert systems[slider["values"].index(own)] == 0 and slider["values"][slider["own"]] == own
     m = SPRING["params"]["m"]
     m = m["value"] if isinstance(m, dict) else m
-    for k, which in zip(slider["values"], slider["systems"]):
+    for k, which in zip(slider["values"], systems):
         x = _unpack(data["systems"][which]["series"]["x"])
-        assert np.allclose(x, x[0] * np.cos(np.sqrt(k / m) * t), atol=1e-3)
+        t = np.linspace(0, data["tMax"], len(x))
+        assert np.allclose(x, x[0] * np.cos(np.sqrt(k / m) * t), atol=0.004 * np.ptp(x))
         period = data["systems"][which]["values"]["T_sim"]  # t_end holds one cycle at k = 1
         assert period == (None if k == 1 else pytest.approx(2 * math.pi / math.sqrt(k / m), rel=0.01))
         assert not data["systems"][which]["differs"]
@@ -1268,3 +1273,299 @@ def test_a_value_with_nothing_to_draw_is_left_out(tmp_path):
     run_dir, _ = runner.ask("spring", plan={**SIM_PLAN, "scene": scene})
     _, data = _page_data(runner.explore(run_dir, {"k": [1.0, 8.0]}))
     assert data["sliders"][0]["values"] == [4.0, 8.0] and data["sliders"][0]["leftOut"] == [1.0]
+
+
+# --------------------------------------------------------------------- #
+# Solid shapes and labels                                               #
+# --------------------------------------------------------------------- #
+
+def test_a_box_turns_about_its_centre_and_a_polygon_keeps_its_corners():
+    import numpy as np
+
+    from phy.scene import evaluate
+
+    t = np.linspace(0, math.pi / 2, 10)
+    look, arrays = evaluate({"items": [
+        {"type": "box", "at": [1, "t"], "width": 4, "height": 2, "angle": "t"},
+        {"type": "polygon", "points": [[0, 0], ["3 + t", 0], [0, 1]]}]}, {"t": t}, 10)
+    assert [item["type"] for item in look["items"]] == ["polygon", "polygon"]
+    corners = np.stack([arrays["0.x"], arrays["0.y"]], axis=-1)
+    assert np.allclose(corners[0], [[-1, -1], [3, -1], [3, 1], [-1, 1]])
+    assert np.allclose(corners[-1] - [1, t[-1]], [[1, -2], [1, 2], [-1, 2], [-1, -2]])
+    assert np.allclose(arrays["1.x"][-1], [0, 3 + t[-1], 0])
+    x0, x1, y0, y1 = look["view"]
+    assert x0 < -1 and x1 > 3 + t[-1] and y0 < -1 and y1 > t[-1] + 2
+
+
+@pytest.mark.parametrize("item, words", [
+    ({"type": "box", "at": [0, 0], "width": 1}, "a width and a height"),
+    ({"type": "box", "at": [0, 0], "width": "zz", "height": 1}, "zz"),
+    ({"type": "polygon", "points": [[0, 0], [1, 0]]}, "3 to 40 corners"),
+    ({"type": "polygon", "points": [[0, 0], [1, 0], [1, "zz"]]}, "zz"),
+    ({"type": "box", "at": [0, 0, 1], "width": 1, "height": 1}, "a 3D box needs depth"),
+    ({"type": "cylinder", "from": [0, 0], "to": [1, 0], "radius": 1}, "for 3D scenes"),
+    ({"type": "cylinder", "from": [0, 0, 0], "to": [1, 0, 0]}, "needs radius"),
+    ({"type": "ball", "center": [0, 0, 0]}, "radius"),
+    ({"type": "polygon", "points": [[0, 0, 0], [1, 0, 0], [1, 1]]}, "each [x, y, z]"),
+])
+def test_bad_shapes_are_named(item, words):
+    from phy.scene import check_scene
+
+    assert any(words in e for e in check_scene({"items": [item]}, set()))
+
+
+def _offsets(items, view, t=None, **env):
+    import numpy as np
+
+    from phy.scene import evaluate, label_offsets
+
+    t = np.linspace(0, 1, 50) if t is None else t
+    look, arrays = evaluate({"items": items, "view": view}, {"t": t} | env, len(t))
+    return look, arrays, label_offsets(
+        look, arrays, t, to_page=lambda p: p, scale=1.0, measure=lambda s: (0.2 * len(s), 0.3),
+        dot=lambda item: 0.2, gap=lambda item: 0.1, frame=view)
+
+
+def test_arrow_labels_sit_at_the_tip_and_off_the_shafts():
+    import numpy as np
+
+    arrows = [{"type": "arrow", "from": [0, 0], "vector": v, "label": "force"}
+              for v in ([2, 0], [0, 2], [-2, 0], [0, -2], [1.5, 1.5])]
+    look, arrays, found = _offsets(arrows, [-4, 4, -4, 4])
+    assert sorted(found) == [0, 1, 2, 3, 4]
+    for i, item in enumerate(arrows):
+        tip = np.array(item["vector"], dtype=float)
+        assert np.abs(found[i]).max() < 1.0  # close to its own tip
+        for other in arrows:
+            shaft = np.linspace(0, 1, 100)[:, None] * other["vector"]
+            inside = np.abs(shaft - (tip + found[i][0])) < [0.45, 0.13]
+            assert not inside.all(axis=1).any()
+
+
+def test_a_label_sits_inside_a_shape_only_if_it_fits():
+    big = {"type": "box", "at": [0, 0], "width": 4, "height": 2, "label": "crate"}
+    _, _, found = _offsets([big], [-5, 5, -5, 5])
+    assert (found[0] == 0).all()
+    _, _, found = _offsets([big | {"width": 0.5, "height": 0.5}], [-5, 5, -5, 5])
+    assert (abs(found[0]) > 0.25).all()  # beside it
+
+
+def test_a_vanished_arrow_loses_its_label():
+    from phy.scene import label_shown
+
+    look, arrays, _ = _offsets([{"type": "arrow", "from": [0, 0], "vector": ["Max(0, 1 - 2*t)", 0],
+                                 "label": "push"}], [-2, 2, -2, 2])
+    shown = label_shown(look["items"][0], arrays, 0, look["view"])
+    assert shown[0] and not shown[-1]
+
+
+def test_shapes_and_labels_reach_every_renderer(tmp_path):
+    import numpy as np
+    from manim import ValueTracker
+
+    from mythos.lesson.components import _system
+    from mythos.lesson.explore import _item, _labels
+    from phy.scene import animate
+
+    items = [{"type": "box", "at": ["t", 0], "width": 1, "height": 1, "angle": "t", "label": "b"},
+             {"type": "arrow", "from": [0, 0], "vector": ["1 - t", 0], "label": "push"},
+             {"type": "disk", "center": [0, 2], "radius": 0.5, "label": "wheel"}]
+    t = np.linspace(0, 1, 50)
+    look, arrays, _ = _offsets(items, [-3, 3, -3, 3])
+    animate(look, arrays, t, tmp_path / "a.gif", fps=5)
+    assert (tmp_path / "a.gif").stat().st_size > 1000
+    clock = ValueTracker(0)
+    mobs = _system(look, {"t": t} | {f"scene.{k}": v for k, v in arrays.items()}, clock)
+    assert len(mobs) == 4 + 3  # a disk is two; then the labels
+    clock.set_value(1)
+    for mob in mobs:
+        mob.update()
+    assert len(mobs[5].points) == 0 and len(mobs[4].points)  # the arrow and its label are gone
+    page = _item(look["items"][0], arrays, 0, t, 1.0)
+    assert page["points"]["shape"][1:] == [4, 2] and page["fill"].startswith("#")
+    labels = _labels(look, arrays, t, 1.0, look["view"])
+    assert "shown" in labels[1] and "shown" not in labels[0] and labels[2]["label"] == "wheel"
+    json.dumps(labels, allow_nan=False)
+
+
+# --------------------------------------------------------------------- #
+# Three dimensions, still pictures, sliders together, the gallery
+# --------------------------------------------------------------------- #
+
+def _painted(items, when=0.0, **camera):
+    import numpy as np
+
+    from phy.scene import check_scene, evaluate
+    from phy.solid import paint
+
+    scene = {"items": items, "camera": {"azimuth": 0, "elevation": 0} | camera}
+    assert check_scene(scene, set()) == []
+    t = np.linspace(0, 1, 11)
+    look, arrays = evaluate(scene, {"t": t}, 11)
+    return look, arrays, paint(look, arrays, t, when, dot=lambda item: 0.05, head=0.1, span=4)
+
+
+def test_what_is_nearer_is_drawn_later():
+    # Seen from along x, a ball that goes from behind a box to its front.
+    items = [{"type": "ball", "center": ["6*t - 3", 0, 0], "radius": 0.4, "color": "red"},
+             {"type": "box", "at": [0, 0, 0], "width": 2, "depth": 2, "height": 2, "color": "blue"}]
+    for when, ball_last in ((0.0, False), (1.0, True)):
+        _, _, painted = _painted(items, when)
+        reds = [int(c[1:3], 16) > int(c[5:7], 16) for (_, c, _, _), _ in painted]
+        assert reds[-1] is ball_last and reds[0] is not ball_last
+
+
+def test_a_line_through_a_box_is_hidden_inside_and_behind_it():
+    _, _, painted = _painted([
+        {"type": "box", "at": [0, 0, 0], "width": 1, "depth": 1, "height": 1},
+        {"type": "rod", "from": [-3, 0, 0], "to": [3, 0, 0], "color": "red"}])
+    solid = [k for k, ((how, *_), _) in enumerate(painted) if how == "fill"]
+    rods = [k for k, ((how, _, wide, _), _) in enumerate(painted) if how == "line" and wide == 2.5]
+    assert min(rods) < min(solid) and max(rods) > max(solid)
+
+
+def test_solids_have_the_right_corners():
+    import numpy as np
+
+    look, arrays, _ = _painted([
+        {"type": "box", "at": [1, 0, 0], "width": 2, "depth": 4, "height": 6, "axis": [1, 0, 0]},
+        {"type": "cylinder", "from": [0, 0, 0], "to": [0, 0, "1 + t"], "radius": 2, "end_radius": 0,
+         "angle": "t"}])
+    box, cone = (np.array(look["items"][i]["shape"]["mix"]) @ arrays[f"{i}.world"] for i in (0, 1))
+    assert np.allclose(np.ptp(box[0], axis=0), [6, 4, 2])  # its height now points along x
+    assert np.allclose(box[0].mean(axis=0), [1, 0, 0])
+    assert np.allclose(np.linalg.norm(cone[-1, :24, :2], axis=1), 2, atol=1e-4)
+    assert np.allclose(cone[-1, 24:48], [0, 0, 2])
+    # Every face of a closed body looks outwards.
+    for corners, i in ((box[0], 0), (cone[0], 1)):
+        faces = corners[np.array(look["items"][i]["shape"]["faces"])]
+        normal = np.cross(faces[:, 2] - faces[:, 0], faces[:, 3] - faces[:, 1])
+        out = faces.mean(axis=1) - corners.mean(axis=0)
+        real = np.linalg.norm(normal, axis=1) > 1e-6
+        assert ((normal * out).sum(axis=1)[real] > 0).all()
+
+
+def _lens():
+    return json.loads((Path(__file__).parents[1] / "examples/plans/converging_lens.json").read_text())
+
+
+def test_a_still_picture_needs_no_motion(tmp_path):
+    runner = AskRunner(runs_dir=tmp_path)
+    run_dir, manifest = runner.ask("lens", plan=_lens(), to="gif")
+    assert manifest["status"] == "completed" and manifest["skipped"] == ["gif"]
+    assert (run_dir / "figure.png").exists() and not (run_dir / "anim.gif").exists()
+    assert "**Calculated:**" in (run_dir / "answer.md").read_text()
+    _, data = _page_data(runner.explore(run_dir, {"do": [3, 5], "h": [1, 2]}))
+    assert data["still"] and data["together"] == [0, 1] and data["gaps"] == 0
+    for key, k in data["grid"].items():  # 1/f = 1/do + 1/di
+        do = data["sliders"][0]["values"][int(key.split(",")[0])]
+        assert data["systems"][k]["values"]["di_rays"] == pytest.approx(2 * do / (do - 2))
+
+
+def test_wrong_optics_are_caught(tmp_path):
+    from mythos.lesson.runner import PhysicsCheckFailed
+
+    plan = _lens()
+    plan["sim"]["quantities"]["di_theory"]["expr"] = "1/(1/f + 1/do)"
+    with pytest.raises(PhysicsCheckFailed):
+        AskRunner(runs_dir=tmp_path).ask("lens", plan=plan, to="text")
+
+
+def test_sliders_are_combined_as_far_as_time_allows():
+    from mythos.lesson.explore import layout
+
+    nine = {k: [float(v) for v in range(1, 10)] for k in "abc"}
+    own = {"a": 5.0, "b": 2.0, "c": 5.0}
+    values, together = layout(nine, own, 0.05)
+    assert together == ["a", "b", "c"] and [len(v) for v in values.values()] == [5, 5, 5]
+    assert all(v[0] == 1 and v[-1] == 9 and own[k] in v for k, v in values.items())
+    values, together = layout(nine, own, 0.5)
+    assert together == ["a", "b"] and [len(v) for v in values.values()] == [7, 7, 9]
+    assert layout(nine, own, 5.0) == (nine, [])
+    chosen = {"a": nine["a"], "b": nine["b"]}
+    assert layout(chosen, own, 0.1, chosen=True) == (chosen, ["a", "b"])
+
+
+def test_a_failed_combination_is_a_gap_not_a_lost_slider():
+    from types import SimpleNamespace
+
+    from mythos.lesson.explore import _solve_all
+
+    def system(**params):
+        return SimpleNamespace(params={"a": 1.0, "b": 1.0} | params, param_info={}), ({}, {})
+
+    asked = []
+
+    def solve(changed):
+        asked.append(changed)
+        return None if changed == {"a": 2.0, "b": 2.0} else system(**changed)
+
+    import mythos.lesson.explore as page
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(page, "_drawable", lambda *a: True)
+        patch.setattr(page, "_about", lambda result, name: (name, ""))
+        solved, offered = _solve_all(system(), solve, {"a": [1.0, 2.0], "b": [1.0, 2.0]}, lambda: 0.0, False)
+    assert len(solved) == 3 and offered["gaps"] == 1 and offered["together"] == [0, 1]
+    assert "1,1" not in offered["grid"] and set(offered["grid"]) == {"0,0", "1,0", "0,1"}
+    assert len(asked) == 3 and not any(s["leftOut"] for s in offered["sliders"])
+
+
+def test_packed_values_keep_their_shape_when_thinned():
+    import numpy as np
+
+    from mythos.lesson.explore import MOMENTS, pack
+
+    t = np.linspace(0, 1, MOMENTS)
+    for values, most in ((np.sin(3 * t), 151), (np.sin(300 * t), MOMENTS), (0 * t + 2, 1)):
+        back = _unpack(pack(values))
+        assert len(back) <= most
+        again = np.interp(t, np.linspace(0, 1, len(back)), back) if len(back) > 1 else back
+        assert np.abs(again - values).max() < 0.0065
+
+
+def test_the_gallery_lists_runs_and_keeps_itself_current(tmp_path):
+    from mythos.lesson import gallery
+
+    with pytest.raises(ValueError, match="no runs"):
+        gallery.write(tmp_path)
+    runner = AskRunner(runs_dir=tmp_path)
+    runner.ask("First <b>question</b>", plan=_lens(), to="text")
+    assert not (tmp_path / gallery.FILE).exists()  # only once the user asks for it
+    text = gallery.write(tmp_path).read_text()
+    assert text.count("<li ") == 1 and "First &lt;b&gt;" in text and "<b>question" not in text
+    broken = tmp_path / "20200101-000000-broken"
+    broken.mkdir()
+    (broken / "manifest.json").write_text("{")
+    run_dir, _ = runner.ask("Second", plan=_lens(), to="plot")
+    text = (tmp_path / gallery.FILE).read_text()
+    assert text.count("<li ") == 3 and "Unfinished" in text
+    assert f'src="{run_dir.name}/figure.png"' in text
+    assert text.index("Second") < text.index("First &lt;") < text.index("broken")
+
+
+def test_a_hidden_thing_loses_its_label():
+    from phy.scene import label_shown
+
+    look, arrays, _ = _painted([
+        {"type": "ball", "center": ["6*t - 3", 0, 0], "radius": 0.4, "label": "ball"},
+        {"type": "box", "at": [0, 0, 0], "width": 2, "depth": 2, "height": 2, "label": "box"},
+        {"type": "arrow", "from": [-3, 0, 0], "vector": [0, 0, "4*t"], "label": "up"}])
+    ball, box, arrow = (label_shown(look["items"][i], arrays, i, look["view"]) for i in range(3))
+    assert not ball[0] and ball[-1] and box.all()
+    assert not arrow[2] and arrow[-1]  # its tip comes out above the box
+
+
+def test_a_label_keeps_off_another_named_thing():
+    import numpy as np
+
+    from phy.scene import place_labels
+
+    # A big plate all round makes every corner bad; the other ball must still count.
+    here = np.zeros((1, 30, 2))
+    plate, other = (np.zeros((30, 2)), np.full(2, 9.0), 1.0), (np.full((30, 2), 0.8), np.full(2, 0.6), 20.0)
+    offset = place_labels(here, np.array([[1.0, 0.4]]), np.array([0.2]), [], [-9, 9, -9, 9],
+                          also=[[plate, other]])[0]
+    assert (offset == offset[0]).all() and not (offset[0] > 0).all()
+    hidden = place_labels(here, np.array([[1.0, 0.4]]), np.array([0.2]), [], [-9, 9, -9, 9],
+                          also=[[plate, other]], shown=np.zeros((1, 30)))[0]
+    assert (hidden[0] > 0).all()  # nothing to avoid while nobody sees it
